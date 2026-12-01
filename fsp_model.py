@@ -432,11 +432,20 @@ class FSPModelData:
         frequency k (the nearest of its own), as an (Nz, Ny) array."""
         return self._plane_field_own(name, comp, self.plane_k(name, k))
 
+    def flux_unit(self, name):
+        """Factor that turns Re of the integral of E x H* of the recorded fields of a plane (on its
+        um grid, H as recorded) into the units of plane_power_spectrum. The fields stored in an .fsp
+        are in SI on a grid in metres, and Lumerical's 'power' result and the source power are
+        1/2 Re of that integral in W: 0.5e-12 / h_scale. The fields of an .h5 field file only give
+        relative powers (the power reference is then a plane flux of the same fields): 1."""
+        kind, _ = self.plane_source(name)
+        return 0.5e-12 / self.h_scale(name) if kind == "fsp" else 1.0
+
     def _plane_power_own(self, name, kk):
         _, y, z = self.plane_grid(name)
         E = {c: self._plane_field_own(name, c, kk) for c in ("Ey", "Ez", "Hy", "Hz")}
         sx = np.real(E["Ey"] * np.conj(E["Hz"]) - E["Ez"] * np.conj(E["Hy"]))
-        return float(TRAPZ(TRAPZ(sx, y, axis=1), z, axis=0))
+        return float(TRAPZ(TRAPZ(sx, y, axis=1), z, axis=0)) * self.flux_unit(name)
 
     def plane_power(self, name, k):
         """Power through a port / field monitor plane at the model's frequency k: the 'power' result
@@ -668,6 +677,7 @@ class FSPModelData:
             Mi["Hy"], Mi["Hz"], mm = -Mi["Hy"], -Mi["Hz"], -mm
         n_mode = 0.5 * mm.real  # power of the mode
         s = self.h_scale(name)
+        unit = self.flux_unit(name)  # to the units of plane_power_spectrum
         f_own = self.plane_freqs(name)
         ks = self._own_indices(name)
         fwd, bwd, a_f, a_b = [], [], [], []
@@ -678,9 +688,9 @@ class FSPModelData:
             B = integ(np.conj(Mi["Ey"]) * E["Hz"] - np.conj(Mi["Ez"]) * E["Hy"])   # (a - b) mm*
             a = 0.5 * (A / mm + B / np.conj(mm))
             b = 0.5 * (A / mm - B / np.conj(mm))
-            # in the units of plane_power_spectrum (Re of E x H* of the stored fields)
-            fwd.append(abs(a) ** 2 * n_mode * 2 * s)
-            bwd.append(abs(b) ** 2 * n_mode * 2 * s)
+            # in the units of plane_power_spectrum (see flux_unit)
+            fwd.append(abs(a) ** 2 * n_mode * 2 * s * unit)
+            bwd.append(abs(b) ** 2 * n_mode * 2 * s * unit)
             a_f.append(a)
             a_b.append(b)
         P_f, P_b = self._on_model_freqs(f_own[ks], fwd), self._on_model_freqs(f_own[ks], bwd)
@@ -689,7 +699,7 @@ class FSPModelData:
         # complex amplitudes at the plane's own frequencies, ascending, with |a|^2 = T (or P)
         f_k = np.asarray(f_own, float)[ks]
         up = np.argsort(f_k)
-        scale = np.full(len(f_k), np.sqrt(n_mode * 2 * s))
+        scale = np.full(len(f_k), np.sqrt(n_mode * 2 * s * unit))
         if refs is not None:
             freqs = np.asarray(self.get_frequencies_and_wavelengths()[0], float)
             fo = np.argsort(freqs)

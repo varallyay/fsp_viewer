@@ -2,7 +2,7 @@
 
 <img src="icon.png" width="96" alt="FSP Viewer icon: a black square on a yellow background">
 
-**Version 0.2.10** — see [Version History](#version-history).
+**Version 0.2.11** — see [Version History](#version-history).
 
 View Ansys Lumerical FDTD project files (`.fsp`), plot their results and save their geometry as GDS **without a Lumerical license** — as a ready-to-run application that needs no Python, for Windows, macOS and Linux (see [Download](#download)), or as a Python program on any system.
 
@@ -220,7 +220,7 @@ The parameters at the top of `fsp_gui.py`:
 | Parameter | Default | Meaning |
 | :--- | :--- | :--- |
 | `APP_NAME` | `"FSP Viewer"` | Window title and name of the installed application |
-| `APP_VERSION` | `"0.2.10"` | Version number; decides whether a copy on GitHub is newer (for the applications: the version tag of the release) |
+| `APP_VERSION` | `"0.2.11"` | Version number; decides whether a copy on GitHub is newer (for the applications: the version tag of the release) |
 | `APP_ICON_YELLOW`, `APP_ICON_BLACK` | `"#ffd700"`, `"#000000"` | Colours of the icon |
 | `APP_ICON_SQUARE` | `0.5` | Side of the black square, as a fraction of the yellow field |
 | `APP_ICON_MARGIN` | `0.1` | Transparent margin on each side, as a fraction of the icon size |
@@ -348,6 +348,9 @@ Nodes tagged `1000` (structures and layer-builder internals) start with a partly
 ---
 
 ## Version History
+
+### 0.2.11 — 2026-12-01
+- **Fix: mode expansion of fields stored in the `.fsp`.** When a project keeps its monitor fields in the `.fsp` itself (no `_output.h5`), the powers of the mode expansion (T forward and backward, and the amplitudes `a_forward`, `a_backward`) came out 2·10¹² times too large: the power reference is then Lumerical's source power, ½ Re∫(E×H\*)·dA in W, while the fields were integrated on their µm grid without the ½. The new `FSPModelData.flux_unit(name)` converts the field flux to the units of the plane powers; the Poynting flux computed from such fields (for a monitor without a stored `power` result) is now in W too. Fields read from an `.h5` field file give the same results as before.
 
 ### 0.2.10 — 2026-12-01
 - **Expansion on the modes of another cross-section**: a plane can now be expanded on the stored modes of any port or mode expansion monitor, not only of one at the same x (Result list: *expansion on the modes of … (x = …, another cross-section)*). The mode is interpolated onto the grid of the plane; the plot says when the cross-sections differ, because the result is then an overlap with that mode, not the power of an eigenmode of the plane.
