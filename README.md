@@ -2,11 +2,12 @@
 
 <img src="icon.png" width="96" alt="FSP Viewer icon: a black square on a yellow background">
 
-**Version 0.2.9** — see [Version History](#version-history).
+**Version 0.2.10** — see [Version History](#version-history).
 
 View Ansys Lumerical FDTD project files (`.fsp`), plot their results and save their geometry as GDS **without a Lumerical license** — as a ready-to-run application that needs no Python, for Windows, macOS and Linux (see [Download](#download)), or as a Python program on any system.
 
 - `fsp_gui.py` — **FSP Viewer**, the application: four geometry views, a parameter inspector, result plots, geometry export, installation and updates.
+- `fsp_model.py` — the data model of the viewer, without windows: structures, ports and monitors, the recorded fields, power, transmission and mode expansions; a library for scripts.
 - `fsp_reader.py` — reads `.fsp` files; a command-line inspector and a library.
 - `fsp_export.py` — saves the geometry as a GDSII file or as a gdsfactory script.
 - `fsp_plots.py` — writes a fixed set of result figures from the command line.
@@ -74,7 +75,7 @@ At the first start the viewer asks whether to install it: **systemwide**, **only
 | **macOS** | `/Applications/FSP Viewer.app` | `~/Applications/FSP Viewer.app` |
 | **Linux** | `/opt/fsp_viewer` + `/usr/local/share/applications/fsp_viewer.desktop` | `~/.local/share/fsp_viewer` + `~/.local/share/applications/fsp_viewer.desktop` |
 
-- Installing copies `fsp_gui.py`, `fsp_reader.py` and `fsp_export.py` and writes a launcher that runs them with the Python interpreter that did the installation (the one that has numpy and matplotlib). Nothing is compiled.
+- Installing copies `fsp_gui.py`, `fsp_model.py`, `fsp_reader.py` and `fsp_export.py` and writes a launcher that runs them with the Python interpreter that did the installation (the one that has numpy and matplotlib). Nothing is compiled.
 - **macOS**: the bundle gets the icon with a transparent margin and rounded corners (`APP_ICON_MARGIN = 0.1`, `APP_ICON_ROUNDING = 0.20`), so it has the size of native icons in the Dock and in Launchpad. `.fsp` files can be opened with it from Finder (*Open With*).
 - **Linux**: systemwide installation needs administrator rights: `sudo python3 fsp_gui.py --install-systemwide`. The menu entry opens a `.fsp` file passed to it. The installation also adds the terminal command `fsp_gui` (in `/usr/local/bin`, or `~/.local/bin` for a personal installation), which is the way to start it where there is no application menu, such as WSL: `fsp_gui model.fsp`.
 - The folder you installed from can be moved or deleted afterwards. The file `~/.fsp_viewer.json` remembers that the question was answered, what is installed and when updates were last looked for.
@@ -152,14 +153,28 @@ The **Result** list is made for the open files: it lists what the selected objec
 | | **T** | Transmission T = P / P_source against λ, linear and dB; dashed: the part in each stored mode of the port at that x. Fields from an `.h5` file are normalised to the source spectrum and the stored `P0` is not, so there T = P / P(port at the source), the injected power |
 | port | **expansion for port monitor** | T_forward (towards +x) and T_backward (towards −x) of each stored port mode: the recorded field expanded on the modes |
 | field monitor at the x of a port | **expansion on the modes of …** | The same with the modes of that port |
+| port, field monitor | **expansion on the modes of … (another cross-section)** | The same with the modes of a port or mode expansion monitor at another x, interpolated onto the plane: how much of the field looks like that mode, e.g. like the mode of the output port part-way along a taper. Where the cross-sections differ this is an overlap, not the power of an eigenmode of the plane |
 | port, mode expansion monitor | **mode profiles** | The refractive index and \|E\|² of each stored mode, with n_eff; or \|Ex\| … \|Hz\| of each mode |
+| | **group index — between two planes** | n_g(λ) of each stored mode, n_g = (c/L) dφ/dω, from the phase φ it gains between two y-z planes chosen in the row *Between planes* above the plot (at first: the two planes farthest apart in the stretch of uniform cross-section around the port or monitor; **Auto** goes back to them). The values at the chosen λ and the band averages are in the legend; beside them the power in each mode at both planes, because a mode with little power has a noisy phase. See [Group index of the modes](#group-index-of-the-modes) |
+| | **phase — between two planes** | The phase φ = arg[a(B)/a(A)] each mode gains between the two planes, unwrapped, and what is left of it after a straight line in ω (the group delay) is taken out: its curvature is the group-velocity dispersion, its scatter the noise |
 | source port | **time_signal, P0** | The stored pulse of the source and its stored power spectrum |
 | `FDTD::ports` | **S** | \|S_i1\|² of every port mode, from the port mode expansions: the power leaving through each port in each mode over the power the source injects (magnitudes; the mode phases are not stored) |
 | other 2D monitors (x-y, x-z planes) | **E**, **H** | \|E\|² (\|H\|²) along the device in dB and linear, with the ports and field monitors marked (the components the monitor recorded); at the frequencies the monitor recorded — often only one, then named in the Result list |
 | *whole model* | **All planes — T along x and vs λ** | T through every port and field-monitor plane along the device at λ (open diamonds: the part in mode 1 of the port at that x), and their spectra |
 | | **All planes — E** | \|E\|² in up to eight planes side by side |
 | | **All planes — \|S_i1\|² from their power** | P_i / P_source of every plane in dB, and the part in the stored mode |
+| | **All planes — expanded on mode … of a port** | Every plane expanded on one mode of a port (e.g. mode 1 of the output port), along x at λ next to all the power through the plane, and against λ: where along the device the light takes the shape of that mode |
 | | **All ports — mode profiles**, **Top view**, **Source** | The modes of all ports; the layout with the FDTD region and ports; the source pulse |
+
+### Group index of the modes
+
+The group index of a waveguide mode is measured from the phase the mode gains along a stretch of the waveguide whose cross-section does not change: φ(ω) = arg[a(x_B) / a(x_A)] = β(ω)·L + 2πm, so n_g = (c/L)·dφ/dω (the 2πm drops out of the slope; the arbitrary phase of the stored mode cancels in the ratio). In the viewer:
+
+1. **Object**: the port or mode expansion monitor whose modes you want, e.g. `modes_half_out`, the monitor in the middle of a uniform section. Its **mode profiles** show which mode is which (TE-like: E_y dominates; TM-like: E_z; the order is that of the mode solver, not a physical one).
+2. **Result**: *group index — n_g of the modes between two planes*. The row **Between planes** appears above the plot with two planes already chosen: the two y-z field monitors farthest apart where the structures have the same cross-section as at the monitor (e.g. `yz_base_in` and `yz_base_out`, L = 200 µm). It says whether the cross-section between the two planes is uniform; if it changes (a taper), n_g is only an average over the stretch.
+3. Read **n_g** of each mode at the chosen λ (the **λ** selector) and its band average in the legend; **📋 Export Data** copies n_g(λ), the point-by-point n_g and the power of every mode at both planes as a table, with a summary line per mode.
+4. Trust the modes that carry power: the right panel shows the power in each mode at both planes. The two should be equal (the modes do not exchange power in a uniform stretch); a mode far below the others has a noisy phase (thin line on the left: the point-by-point derivative) and a less certain n_g.
+5. *phase — arg a(B)/a(A) of the modes between two planes* shows the phase itself and what is left of it after the straight line; choose other planes in the row (e.g. half the section) to check that n_g does not depend on L.
 
 Every port and monitor keeps its own list of frequencies — Lumerical spaces the port frequencies evenly in frequency and the monitor frequencies (by default) evenly in wavelength, in the opposite order — so a field is always taken at the chosen frequency, not at the same place in the list (the plot titles give the exact wavelength). The H of an `.h5` field file is written multiplied by Z0; the viewer finds this from the ratio of E to H and divides it out where absolute units matter (the mode expansion).
 
@@ -205,7 +220,7 @@ The parameters at the top of `fsp_gui.py`:
 | Parameter | Default | Meaning |
 | :--- | :--- | :--- |
 | `APP_NAME` | `"FSP Viewer"` | Window title and name of the installed application |
-| `APP_VERSION` | `"0.2.9"` | Version number; decides whether a copy on GitHub is newer (for the applications: the version tag of the release) |
+| `APP_VERSION` | `"0.2.10"` | Version number; decides whether a copy on GitHub is newer (for the applications: the version tag of the release) |
 | `APP_ICON_YELLOW`, `APP_ICON_BLACK` | `"#ffd700"`, `"#000000"` | Colours of the icon |
 | `APP_ICON_SQUARE` | `0.5` | Side of the black square, as a fraction of the yellow field |
 | `APP_ICON_MARGIN` | `0.1` | Transparent margin on each side, as a fraction of the icon size |
@@ -288,6 +303,20 @@ print(f.get("::input_port DFT").results["f"])   # monitor frequencies
 print(f.material_index("SSC PH18 TS-PE-SiN"))   # n of a constant-index material
 ```
 
+**Use the data model in a script** (`fsp_model.py`: no windows, no Tk or matplotlib; h5py for `.h5` fields, scipy for the mode expansion). It is what the viewer computes its results with:
+
+```python
+from fsp_model import FSPModelData
+m = FSPModelData("model.fsp")                       # opens model_output.h5 (next to it or in model/) itself
+print(m.field_planes())                             # the y-z planes with recorded fields
+T = m.plane_transmission("port 2")                  # P / P_source at the model frequencies
+ex = m.plane_expansion("yz_taper_out", "port 2", 0) # the field of a plane expanded on mode 1 of port 2
+print(ex["T_forward"], ex["neff"])
+a, b, uniform = m.uniform_planes("modes_half_out")  # the planes at the ends of the uniform section
+g = m.mode_group_index(a, b, "modes_half_out", 0, lam_nm=1310)
+print(g["ng_at"], g["ng_band"])                     # n_g of mode 1 at 1310 nm, and over the band
+```
+
 ## Where the data is
 
 - **`.fsp`** holds the full model: object properties, the material database, GDS polygons, mesh, and port mode profiles (E, H and index). For DFT monitors it stores only coordinates and frequencies, **not** the field data.
@@ -319,6 +348,12 @@ Nodes tagged `1000` (structures and layer-builder internals) start with a partly
 ---
 
 ## Version History
+
+### 0.2.10 — 2026-12-01
+- **Expansion on the modes of another cross-section**: a plane can now be expanded on the stored modes of any port or mode expansion monitor, not only of one at the same x (Result list: *expansion on the modes of … (x = …, another cross-section)*). The mode is interpolated onto the grid of the plane; the plot says when the cross-sections differ, because the result is then an overlap with that mode, not the power of an eigenmode of the plane.
+- **All planes — expanded on mode … of a port**: every plane expanded on one port mode, along x and against λ, with all the power through each plane for comparison; e.g. how the light takes the shape of the output Si mode along an output taper.
+- **Group index and phase of the modes between two planes**: for a port or mode expansion monitor, n_g(λ) of each stored mode from the phase it gains between two y-z planes, and that phase itself, chosen in a new row *Between planes* above the plot (the stretch of uniform cross-section around the monitor at first). See [Group index of the modes](#group-index-of-the-modes). The mode expansion keeps the complex amplitudes now (`plane_expansion(...)['a_forward']`), and `fsp_model` gains `mode_phase`, `mode_group_index`, `uniform_planes`, `uniform_between` and `cross_section`.
+- **The data model is a file of its own, `fsp_model.py`** (`FSPModelData`: structures, ports, monitors, fields, power, transmission, mode expansions), separate from the window. Scripts use it without Tk or matplotlib (`from fsp_model import FSPModelData`); `from fsp_gui import FSPModelData` still works. Installing and updating copy the new file too; a copy of 0.2.9 that updates itself fetches it, because it reads the file list of the new version.
 
 ### 0.2.9 — 2026-11-23
 - **Copy Picture**: a button in the plot panel and in the separate plot window copies the plot to the clipboard as a picture (200 dpi), to paste into a document or a slide (macOS, Windows; Linux with xclip or wl-clipboard).

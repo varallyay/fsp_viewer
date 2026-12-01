@@ -141,7 +141,7 @@ jobs:
           | macOS, Intel | `FSP-Viewer-{version}-macos-x86_64.dmg` |
           | Debian, Ubuntu, Mint | `fsp-viewer_{version}_amd64.deb`: `sudo apt install ./fsp-viewer_{version}_amd64.deb` |
           | Fedora, RHEL, openSUSE | `fsp-viewer-{version}-1.x86_64.rpm`: `sudo dnf install ./fsp-viewer-{version}-1.x86_64.rpm` |
-          | Python (any system) | `fsp_gui.py`, `fsp_reader.py`, `fsp_export.py` in the source code |
+          | Python (any system) | `fsp_gui.py`, `fsp_model.py`, `fsp_reader.py`, `fsp_export.py` in the source code |
 
           The installed programs look for new versions on GitHub and update themselves.
           """)

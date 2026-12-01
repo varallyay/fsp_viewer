@@ -3,9 +3,9 @@
 fsp_export.py - save the geometry of a Lumerical model as a GDSII file or as a Python
 script that builds the same layout with gdsfactory.
 
-It works on the structure items of fsp_gui.FSPModelData (the shapes the viewer draws):
+It works on the structure items of fsp_model.FSPModelData (the shapes the viewer draws):
 
-    from fsp_gui import FSPModelData
+    from fsp_model import FSPModelData
     import fsp_export
     model = FSPModelData("model.fsp")
     shapes = fsp_export.export_shapes(model.structures)
@@ -76,7 +76,7 @@ def clean_polygon(points):
 
 
 def export_shapes(structures):
-    """The shapes to save, from the structure items of fsp_gui.FSPModelData.
+    """The shapes to save, from the structure items of fsp_model.FSPModelData.
 
     Returns a list of dicts: name, material, z (zmin, zmax), layer (number, datatype),
     layer_name (a Python identifier such as 'SI') and points (Nx2 array, um).
@@ -379,7 +379,7 @@ def save(structures, path, source="model.fsp"):
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    from fsp_gui import FSPModelData
+    from fsp_model import FSPModelData
     model = FSPModelData(sys.argv[1])
     shapes = save(model.structures, sys.argv[2], sys.argv[1])
     print(f"wrote {sys.argv[2]}: {len(shapes)} shapes on {len(layer_table(shapes))} layers")
