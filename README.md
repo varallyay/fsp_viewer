@@ -2,7 +2,7 @@
 
 <img src="icon.png" width="96" alt="FSP Viewer icon: a black square on a yellow background">
 
-**Version 0.2.11** — see [Version History](#version-history).
+**Version 0.2.12** — see [Version History](#version-history).
 
 View Ansys Lumerical FDTD project files (`.fsp`), plot their results and save their geometry as GDS **without a Lumerical license** — as a ready-to-run application that needs no Python, for Windows, macOS and Linux (see [Download](#download)), or as a Python program on any system.
 
@@ -142,7 +142,7 @@ A read-only inspector with line numbers and syntax colours:
 - **Filter** shows only the lines that contain a text; **Copy Text** copies the page to the clipboard.
 
 ### Result plots
-The plot is drawn in the large panel on the right, with the matplotlib toolbar (zoom, pan, save as image); **↗ Separate Window** opens it in a window of its own; **Copy Picture** copies it to the clipboard as a picture (200 dpi; on Linux this needs `xclip` or `wl-clipboard`), and **📋 Export Data** copies its numbers as a table. **Colors** chooses the colour map of the colour plots (fields, refractive index, XZ propagation): *Default* keeps each plot's own (viridis for n, inferno for \|E\|², magma for the field components), or plasma, viridis, inferno, magma, cividis, turbo, jet, Spectral, rainbow, hot, coolwarm, RdBu, bone, gray; **Reverse** runs the scale the other way. The plot is recoloured without being computed again, and the choice is remembered.
+The plot is drawn in the large panel on the right, with the matplotlib toolbar (zoom, pan, save as image); **Legends can be moved**: drag one with the pointer to where it hides no important curve (not while the zoom or pan of the toolbar is on); the place is remembered for that result until the program closes, so it stays there when the plot is drawn again (e.g. at another wavelength, or in the separate window), and Copy Picture copies it where it is. **↗ Separate Window** opens it in a window of its own; **Copy Picture** copies it to the clipboard as a picture (200 dpi; on Linux this needs `xclip` or `wl-clipboard`), and **📋 Export Data** copies its numbers as a table. **Colors** chooses the colour map of the colour plots (fields, refractive index, XZ propagation): *Default* keeps each plot's own (viridis for n, inferno for \|E\|², magma for the field components), or plasma, viridis, inferno, magma, cividis, turbo, jet, Spectral, rainbow, hot, coolwarm, RdBu, bone, gray; **Reverse** runs the scale the other way. The plot is recoloured without being computed again, and the choice is remembered.
 
 The **Result** list is made for the open files: it lists what the selected object has, named as Lumerical names it (`getresult`), and marks where each result comes from — **[fsp]** stored in the `.fsp`, **[h5]** stored in the `.h5` field file, **[calc]** calculated by the viewer from them. Lumerical does not store `P`, `T`, the mode expansions or `S`: it calculates them from the fields when asked, and so does the viewer (a `power` result stored with a monitor is used as it is).
 
@@ -220,7 +220,7 @@ The parameters at the top of `fsp_gui.py`:
 | Parameter | Default | Meaning |
 | :--- | :--- | :--- |
 | `APP_NAME` | `"FSP Viewer"` | Window title and name of the installed application |
-| `APP_VERSION` | `"0.2.11"` | Version number; decides whether a copy on GitHub is newer (for the applications: the version tag of the release) |
+| `APP_VERSION` | `"0.2.12"` | Version number; decides whether a copy on GitHub is newer (for the applications: the version tag of the release) |
 | `APP_ICON_YELLOW`, `APP_ICON_BLACK` | `"#ffd700"`, `"#000000"` | Colours of the icon |
 | `APP_ICON_SQUARE` | `0.5` | Side of the black square, as a fraction of the yellow field |
 | `APP_ICON_MARGIN` | `0.1` | Transparent margin on each side, as a fraction of the icon size |
@@ -348,6 +348,10 @@ Nodes tagged `1000` (structures and layer-builder internals) start with a partly
 ---
 
 ## Version History
+
+### 0.2.12 — 2026-12-07
+- **Movable legends**: every legend of the plots can be dragged with the pointer, out of the way of the curves. Where it is dropped is remembered for that result while the program runs: it stays there when the plot is drawn again (another wavelength or object, the separate window), and Copy Picture copies it as placed. While the zoom or pan of the toolbar is on, a drag on the legend zooms or pans as before.
+- **Fix: *Could not look for a new version … (HTTP error 403)*.** The applications ask the GitHub API for the newest release, and GitHub allows only 60 such questions an hour from one network address without login; behind the shared address of an institute's network the limit is easily used up by others, and GitHub then answers 403. The program now reads the newest release and its packages from the ordinary release pages of GitHub instead, which have no such limit. Copies of 0.2.11 and older can still stop with this error: try again an hour later or from another network, or download the new version from the release page by hand once.
 
 ### 0.2.11 — 2026-12-01
 - **Fix: mode expansion of fields stored in the `.fsp`.** When a project keeps its monitor fields in the `.fsp` itself (no `_output.h5`), the powers of the mode expansion (T forward and backward, and the amplitudes `a_forward`, `a_backward`) came out 2·10¹² times too large: the power reference is then Lumerical's source power, ½ Re∫(E×H\*)·dA in W, while the fields were integrated on their µm grid without the ½. The new `FSPModelData.flux_unit(name)` converts the field flux to the units of the plane powers; the Poynting flux computed from such fields (for a monitor without a stored `power` result) is now in W too. Fields read from an `.h5` field file give the same results as before.

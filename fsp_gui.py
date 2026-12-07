@@ -76,6 +76,7 @@ import matplotlib
 matplotlib.use("TkAgg")
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
+from matplotlib.legend import DraggableLegend
 from matplotlib.patches import Polygon as MplPolygon, Rectangle as MplRectangle
 
 import fsp_export
@@ -89,7 +90,7 @@ os.environ.setdefault("TK_SILENCE_DEPRECATION", "1")
 # Application parameters - edit these to customise the app
 # ======================================================================
 APP_NAME = "FSP Viewer"         # Window title, name of the installed application and (macOS) menu-bar name
-APP_VERSION = "0.2.11"          # See the version history in README.md
+APP_VERSION = "0.2.12"          # See the version history in README.md
 APP_DESCRIPTION = "Lumerical FSP 3D Viewer & Results Analyzer"
 APP_SLUG = "fsp_viewer"         # Folder and file names of the installation
 APP_CLASS = "Fsp_viewer"        # Window class (Linux: connects the windows to the menu entry)
@@ -228,6 +229,25 @@ class FigureCanvas(FigureCanvasTkAgg):
                 self._tkcanvas.configure(width=w, height=h)
         except AttributeError:  # another matplotlib version: its own way
             super()._update_device_pixel_ratio(event)
+
+
+class MovableLegend(DraggableLegend):
+    """Lets the pointer drag a legend to where it hides nothing important (see
+    FSPGuiApp._make_legends_movable); moved(legend) is called when it is dropped. While the zoom or
+    pan of the toolbar is on, a drag on the legend zooms or pans instead of moving it."""
+
+    def __init__(self, legend, moved):
+        super().__init__(legend, use_blit=False, update="loc")
+        self._moved = moved
+
+    def on_pick(self, evt):
+        if getattr(getattr(self.canvas, "toolbar", None), "mode", ""):
+            return
+        super().on_pick(evt)
+
+    def finalize_offset(self):
+        super().finalize_offset()
+        self._moved(self.legend)
 
 THEME = {
     "app_bg": "#0f1115",
@@ -2850,16 +2870,51 @@ def mac_app_bundle():
     return app if app.endswith(".app") else None
 
 
+def _latest_release_from_website():
+    """The newest release read from the GitHub web pages instead of the API (see find_latest_release):
+    releases/latest leads to the page of its tag, and the expanded_assets page lists its files.
+    The sizes are not known (0): the download takes them from its Content-Length."""
+    request = urllib.request.Request(RELEASES_PAGE, headers={"User-Agent": f"{APP_SLUG}/{APP_VERSION}"})
+    with urllib.request.urlopen(request, timeout=UPDATE_TIMEOUT) as response:
+        page = response.geturl()  # .../releases/tag/v0.2.11 after the redirect
+    match = re.search(r"/releases/tag/([^/?#]+)$", page)
+    if not match:
+        raise UpdateError(f"No release of {APP_NAME} is published on GitHub yet.")
+    tag = urllib.parse.unquote(match.group(1))
+    html = _download(f"{APP_WEBSITE}/releases/expanded_assets/{urllib.parse.quote(tag)}").decode("utf-8", "replace")
+    prefix = f"/{UPDATE_REPOSITORY}/releases/download/"
+    assets = {}
+    for href in re.findall(r'href="(' + re.escape(prefix) + r'[^"]+)"', html):
+        assets.setdefault(urllib.parse.unquote(href.rsplit("/", 1)[-1]), ("https://github.com" + href, 0))
+    return {"tag_name": tag, "html_url": page,
+            "assets": [{"name": name, "browser_download_url": url, "size": size}
+                       for name, (url, size) in assets.items()]}
+
+
 def find_latest_release():
     """The newest GitHub release: {'version', 'tag', 'page' (its web page), 'assets'
-    ({file name: (download URL, size)})}. Raises UpdateError if it cannot be found."""
+    ({file name: (download URL, size)})}. Raises UpdateError if it cannot be found.
+
+    Asked from the GitHub API first; GitHub answers 403 (or 429) to the API when the requests
+    without login from one network address exceed 60 an hour (e.g. many computers behind the
+    network of an institute), and then the release is read from the ordinary web pages."""
     url = f"{GITHUB_API}/repos/{UPDATE_REPOSITORY}/releases/latest"
     try:
         release = json.loads(_download(url))
     except urllib.error.HTTPError as err:
         if err.code == 404:
             raise UpdateError(f"No release of {APP_NAME} is published on GitHub yet.") from None
-        raise UpdateError(f"GitHub did not answer the question for the newest release (HTTP error {err.code}).") from None
+        if err.code not in (403, 429):
+            raise UpdateError(f"GitHub did not answer the question for the newest release (HTTP error {err.code}).") from None
+        try:
+            release = _latest_release_from_website()
+        except urllib.error.HTTPError as err2:
+            raise UpdateError(f"GitHub did not answer the question for the newest release (HTTP error {err.code}; "
+                              f"from the release page: HTTP error {err2.code}).\nGitHub limits the questions from "
+                              f"one network address to 60 an hour; try again later, or download the new version "
+                              f"from {RELEASES_PAGE}.") from None
+        except OSError as err2:
+            raise UpdateError(_connection_problem(err2)) from None
     except OSError as err:
         raise UpdateError(_connection_problem(err)) from None
     except ValueError:
@@ -3464,6 +3519,7 @@ class FSPGuiApp:
         self.last_exported_tsv: str = ""
         self.last_exported_desc: str = ""
         self.popout_win: tk.Toplevel | None = None
+        self._legend_places = {}  # (result, number of the axes): where its legend was dragged to
         self.popout_fig: Figure | None = None
         self.popout_canvas: FigureCanvasTkAgg | None = None
         self._busy_depth = 0
@@ -4576,7 +4632,29 @@ class FSPGuiApp:
             ax.set_xticks([])
             ax.set_yticks([])
             return str(exc) or type(exc).__name__
+        self._make_legends_movable(fig, res_kind)
         return None
+
+    def _make_legends_movable(self, fig: Figure, res_kind):
+        """Every legend of the plot can be dragged with the pointer. Where a legend is dropped is
+        remembered for that result (until the program closes): drawn again, e.g. at another
+        wavelength or in the separate window, the legend comes back to the same place."""
+        for i, ax in enumerate(fig.axes):
+            legend = ax.get_legend()
+            if legend is None:
+                continue
+            place = self._legend_places.get((res_kind, i))
+            if place is not None:
+                if hasattr(legend, "set_loc"):
+                    legend.set_loc(place)
+                else:  # matplotlib before 3.8
+                    legend._loc = place
+
+            def moved(leg, key=(res_kind, i)):
+                self._legend_places[key] = tuple(leg._loc)
+
+            # the canvas keeps only a weak reference to the dragger: the legend keeps it alive
+            legend.fsp_dragger = MovableLegend(legend, moved)
 
     # ------------------------------------------------------------------
     # Individual Plot Implementations (matching fsp_plots.py + export data)
@@ -5832,7 +5910,7 @@ class FSPGuiApp:
             self.root, f"Update {APP_NAME}?",
             f"A new version of {APP_NAME} is available.\n\n"
             f"    This version:  {APP_VERSION}\n"
-            f"    New version:  {latest['version']}  ({asset}, {size / 1e6:.0f} MB)\n\n"
+            f"    New version:  {latest['version']}  ({asset}{f', {size / 1e6:.0f} MB' if size else ''})\n\n"
             f"Download and install it now? {how}",
             [("update", "Update now"), ("later", "Not now"), ("skip", "Skip this version")],
             note=f"From the release {latest['tag']} on github.com/{UPDATE_REPOSITORY}. "
