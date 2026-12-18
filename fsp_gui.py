@@ -36,7 +36,6 @@ Usage:
 import ast
 import contextlib
 import gc
-import itertools
 import json
 import math
 import os
@@ -90,7 +89,7 @@ os.environ.setdefault("TK_SILENCE_DEPRECATION", "1")
 # Application parameters - edit these to customise the app
 # ======================================================================
 APP_NAME = "FSP Viewer"         # Window title, name of the installed application and (macOS) menu-bar name
-APP_VERSION = "0.2.12"          # See the version history in README.md
+APP_VERSION = "0.2.14"          # See the version history in README.md
 APP_DESCRIPTION = "Lumerical FSP 3D Viewer & Results Analyzer"
 APP_SLUG = "fsp_viewer"         # Folder and file names of the installation
 APP_CLASS = "Fsp_viewer"        # Window class (Linux: connects the windows to the menu entry)
@@ -3191,6 +3190,95 @@ def figure_png(fig, dpi=PICTURE_DPI):
     return buf.getvalue()
 
 
+def color_on_white(color):
+    """A colour of the dark theme as it should be on a white background, as (r, g, b, a): greys
+    turned over (light text becomes dark, dark fills light), bright colours (yellow, light cyan…)
+    darkened until they stand out on white; the other colours and the transparency are kept."""
+    r, g, b, a = matplotlib.colors.to_rgba(color)
+    if a == 0:
+        return r, g, b, a
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    if max(r, g, b) - min(r, g, b) < 0.18:  # grey, black or white
+        return 1.0 - lum, 1.0 - lum, 1.0 - lum, a
+    if lum > 0.55:
+        f = 0.55 / lum
+        return r * f, g * f, b * f, a
+    return r, g, b, a
+
+
+@contextlib.contextmanager
+def figure_on_white(fig):
+    """Inside the block the figure is drawn for a white page (Copy Picture with White): white
+    background, dark text, axes, ticks and grid, darkened bright curves, outlines and structures.
+    What lies on a colour map (a field, the refractive index) keeps its colours, as it stands out
+    there. Everything is put back as it was when the block ends."""
+    from matplotlib.collections import Collection
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    from matplotlib.text import Text
+
+    undo = []  # (setter, old value), put back in the reverse order
+
+    def swap(setter, getter, new):
+        undo.append((setter, getter()))
+        setter(new)
+
+    try:
+        skip = {id(fig.patch)}
+        swap(fig.patch.set_facecolor, fig.patch.get_facecolor, "white")
+        on_map, legend_parts = set(), set()
+        legends = list(fig.legends)
+        for ax in fig.axes:
+            if any(getattr(c, "get_array", lambda: None)() is not None for c in ax.collections + ax.images):
+                on_map.add(id(ax))  # it shows a colour map (also a colour bar)
+            skip.add(id(ax.patch))
+            swap(ax.patch.set_facecolor, ax.patch.get_facecolor, "white")
+            for sp in ax.spines.values():
+                skip.add(id(sp))
+                swap(sp.set_edgecolor, sp.get_edgecolor, "#4a4a4a")
+            for axis in (ax.xaxis, ax.yaxis):
+                first = axis.majorTicks[0]
+                old = dict(color=first.tick1line.get_color(), labelcolor=first.label1.get_color(),
+                           grid_color=first.gridline.get_color())
+                axis.set_tick_params(which="both", color="#4a4a4a", labelcolor="#262626", grid_color="#8c8c8c")
+                undo.append((lambda kw, axis=axis: axis.set_tick_params(which="both", **kw), old))
+                for t in list(axis.majorTicks) + list(axis.minorTicks):
+                    skip.update(id(a) for a in (t.tick1line, t.tick2line, t.gridline, t.label1, t.label2))
+            if ax.get_legend() is not None:
+                legends.append(ax.get_legend())
+        for leg in legends:
+            frame = leg.get_frame()
+            skip.add(id(frame))
+            swap(frame.set_facecolor, frame.get_facecolor, "white")
+            swap(frame.set_edgecolor, frame.get_edgecolor, "#9a9a9a")
+            legend_parts.update(id(a) for a in leg.findobj())
+        for art in fig.findobj():
+            if id(art) in skip:
+                continue
+            over_map = id(getattr(art, "axes", None)) in on_map and id(art) not in legend_parts
+            if isinstance(art, Text):
+                if not (over_map and art in art.axes.texts):  # a label drawn on a colour map stays
+                    swap(art.set_color, art.get_color, color_on_white(art.get_color()))
+            elif over_map:
+                continue
+            elif isinstance(art, Line2D):
+                swap(art.set_color, art.get_color, color_on_white(art.get_color()))
+                swap(art.set_markerfacecolor, art.get_markerfacecolor, color_on_white(art.get_markerfacecolor()))
+                swap(art.set_markeredgecolor, art.get_markeredgecolor, color_on_white(art.get_markeredgecolor()))
+            elif isinstance(art, Patch):
+                swap(art.set_facecolor, art.get_facecolor, color_on_white(art.get_facecolor()))
+                swap(art.set_edgecolor, art.get_edgecolor, color_on_white(art.get_edgecolor()))
+            elif isinstance(art, Collection) and art.get_array() is None:
+                for setter, getter in ((art.set_facecolor, art.get_facecolor), (art.set_edgecolor, art.get_edgecolor)):
+                    colors = np.asarray(getter())
+                    if colors.ndim == 2 and len(colors):
+                        swap(setter, getter, np.array([color_on_white(c) for c in colors]))
+        yield fig
+    finally:
+        for setter, old in reversed(undo):
+            setter(old)
+
+
 def copy_png_to_clipboard(png):
     """Put a PNG picture on the system clipboard; raises RuntimeError with the reason if it cannot.
     macOS: through osascript; Windows: as a bitmap (CF_DIB) and as PNG, for programs that take
@@ -3527,6 +3615,8 @@ class FSPGuiApp:
         cmap =config.get("colormap", self.COLORMAP_DEFAULT)
         self.cmap_var = tk.StringVar(value=cmap if cmap in self.colormap_choices() else self.COLORMAP_DEFAULT)
         self.cmap_reverse_var = tk.BooleanVar(value=bool(config.get("colormap_reversed", False)))
+        # Copy Picture on a white background (for white slides); remembered
+        self.picture_white_var = tk.BooleanVar(value=bool(config.get("picture_white", False)))
 
         self._build_ui()
         self._build_menu()
@@ -3848,6 +3938,7 @@ class FSPGuiApp:
             pady=3,
             tooltip=f"Copy the plot as a picture ({PICTURE_DPI} dpi) to the clipboard, to paste it into a document",
         ).pack(side=tk.RIGHT, padx=2, pady=3)
+        self._build_white_check(plot_header, T["panel_bg"]).pack(side=tk.RIGHT, padx=(2, 0), pady=3)
 
         self._build_colormap_controls(plot_header, T["panel_bg"]).pack(side=tk.RIGHT, padx=(4, 8), pady=3)
 
@@ -3863,6 +3954,8 @@ class FSPGuiApp:
         # The two planes of the results between two planes (phase, group index): shown only for them
         self._plot_header = plot_header
         self._build_plane_pair_bar(T)
+        # The mode(s) shown by the results of the stored modes: shown only for them
+        self._build_mode_bar(T)
 
         # Matplotlib Figure & Canvas
         self.fig = Figure(figsize=(7.6, 6.4), dpi=100, facecolor="#12151a")
@@ -3977,6 +4070,110 @@ class FSPGuiApp:
         self.plot_selected()
 
     # ==================================================================
+    # The mode shown by the results of the stored modes of a port or mode expansion monitor
+    # ==================================================================
+    def _build_mode_bar(self, T):
+        """The row 'Mode: [All 12 modes / mode 11, n_eff = …] ◀ ▶' under the plot header; packed only
+        while a result of the stored modes of a port or monitor with more than one mode is chosen."""
+        bg = T["panel_bg"]
+        self.mode_bar = tk.Frame(self.plot_panel, bg=bg)
+        self.mode_var = tk.StringVar()
+        self._mode_choices = {}      # owner -> index of the chosen stored mode, None: all of them
+        self._modes_model = None     # the model the choices belong to
+        self._mode_labels = {}       # (owner, index) -> 'mode 11 · n_eff = … · E_y 97 %'
+        self._result_modes = {}      # result label -> (owner of the modes, whether 'All' can be chosen)
+        self._mode_values = []       # the mode index (None: all) of each line of the dropdown
+        tk.Label(self.mode_bar, text="Mode:", font=ui_font(9, bold=True), bg=bg,
+                 fg=T["text_muted"]).pack(side=tk.LEFT, padx=(10, 4), pady=3)
+        self.cmb_mode = ttk.Combobox(self.mode_bar, textvariable=self.mode_var, state="readonly", width=36,
+                                     style="Dark.TCombobox", font=ui_font(9), values=[])
+        self.cmb_mode.pack(side=tk.LEFT, padx=2)
+        self.cmb_mode.bind("<<ComboboxSelected>>", lambda e: self._on_mode_changed(self.cmb_mode.current()))
+        Tooltip(self.cmb_mode, "Which stored mode to show: all of them, or one alone\n"
+                               "(its number, effective index and main transverse field component)")
+        for text, step, tip in (("◀", -1, "The previous mode"), ("▶", 1, "The next mode")):
+            FlatButton(self.mode_bar, text, lambda step=step: self._step_mode(step), variant="ghost", size=9,
+                       padx=6, pady=2, tooltip=tip).pack(side=tk.LEFT, padx=(4 if step < 0 else 0, 0))
+        self.mode_info_lbl = tk.Label(self.mode_bar, text="", font=ui_font(9), bg=bg, fg=T["text_muted"], anchor="w")
+        self.mode_info_lbl.pack(side=tk.LEFT, padx=(8, 8), fill=tk.X, expand=True)
+
+    def _mode_result(self, out, label, func, owner, allow_all=True):
+        """Add a result of the stored modes of owner to out: the mode bar is shown for it."""
+        self._result_modes[label] = (owner, allow_all)
+        out.append((label, func))
+
+    def _chosen_modes(self, owner, allow_all=True):
+        """The indices of the stored modes of owner to show: all of them, or the one chosen."""
+        if self._modes_model is not self.model:
+            self._mode_choices, self._mode_labels, self._modes_model = {}, {}, self.model
+        n = len(self.model.stored_modes(owner))
+        i = self._mode_choices.get(owner)
+        if i is None:
+            return list(range(n)) if allow_all else [0]
+        return [min(i, max(n - 1, 0))]
+
+    def _mode_choice_label(self, owner, i):
+        """'mode 11 · n_eff = 1.4523 · E_y 97 %' (kept: the share of E_y needs the mode profile)."""
+        key = (owner, i)
+        if key not in self._mode_labels:
+            num, neff = self.model.stored_modes(owner)[i]
+            text = f"mode {num}" + (f" · n_eff = {neff:.4f}" if neff else "")
+            try:
+                share = self.model.mode_character(owner, i)
+                if np.isfinite(share):
+                    text += f" · {'E_y' if share >= 0.5 else 'E_z'} {100 * max(share, 1 - share):.0f} %"
+            except Exception:
+                pass
+            self._mode_labels[key] = text
+        return self._mode_labels[key]
+
+    def _sync_mode_bar(self):
+        """Show the mode row while a result of the stored modes of a port or monitor with more than
+        one mode is selected (with the mode chosen for it), and hide it otherwise."""
+        spec = self._result_modes.get(self.result_var.get()) if self.model is not None else None
+        n = len(self.model.stored_modes(spec[0])) if spec else 0
+        if n < 2:
+            if self.mode_bar.winfo_manager():
+                self.mode_bar.pack_forget()
+            return
+        owner, allow_all = spec
+        chosen = self._chosen_modes(owner, allow_all)
+        current = chosen[0] if len(chosen) == 1 else None
+        self._mode_values = ([None] if allow_all else []) + list(range(n))
+        self.cmb_mode["values"] = ([f"All {n} modes"] if allow_all else []) + \
+            [self._mode_choice_label(owner, i) for i in range(n)]
+        self.cmb_mode.current(self._mode_values.index(current))
+        self.mode_info_lbl.configure(text=f"stored with {owner}")
+        if not self.mode_bar.winfo_manager():
+            after = self.pair_bar if self.pair_bar.winfo_manager() else self._plot_header
+            self.mode_bar.pack(fill=tk.X, side=tk.TOP, after=after)
+
+    def _on_mode_changed(self, line):
+        spec = self._result_modes.get(self.result_var.get())
+        if self.model is None or spec is None or not 0 <= line < len(self._mode_values):
+            return
+        self._mode_choices[spec[0]] = self._mode_values[line]
+        self.plot_selected()
+
+    def _step_mode(self, step):
+        """Show the previous / next mode alone (from 'All': the first / last)."""
+        spec = self._result_modes.get(self.result_var.get())
+        if self.model is None or spec is None or not self._mode_values:
+            return
+        n = len(self.model.stored_modes(spec[0]))
+        current = self._mode_choices.get(spec[0])
+        if current is None and not spec[1]:
+            current = 0
+        i = (0 if step > 0 else n - 1) if current is None else min(n - 1, max(0, current + step))
+        self._on_mode_changed(self._mode_values.index(i))
+
+    def _mode_color(self, i, n):
+        """Colour of mode index i of n stored modes: the same in every plot, also for many modes."""
+        if n <= len(self.MODE_COLORS):
+            return self.MODE_COLORS[i]
+        return matplotlib.colormaps["turbo"](0.08 + 0.84 * i / max(1, n - 1))
+
+    # ==================================================================
     # Colour Maps of the Colour Plots
     # ==================================================================
     COLORMAP_DEFAULT = "Default"  # each plot its own: viridis for n, inferno for |E|², magma for components
@@ -4005,6 +4202,23 @@ class FSPGuiApp:
         chk.pack(side=tk.LEFT)
         Tooltip(chk, "Run the colour scale the other way round")
         return frame
+
+    def _build_white_check(self, parent, bg):
+        """The 'White' check button of Copy Picture: the picture on a white background."""
+        T = THEME
+        chk = tk.Checkbutton(parent, text="White", variable=self.picture_white_var,
+                             command=self._on_picture_white_changed, font=ui_font(9),
+                             bg=bg, fg=T["text"], activebackground=bg, activeforeground=T["text"],
+                             selectcolor=T["entry_bg"], highlightthickness=0, bd=0)
+        Tooltip(chk, "Copy Picture on a white background, for white slides and documents:\n"
+                     "dark text, axes and grid, bright curves, outlines and structures darkened\n"
+                     "(the colour maps keep their colours). The plot on the screen stays dark.")
+        return chk
+
+    def _on_picture_white_changed(self):
+        config = load_config()
+        config["picture_white"] = bool(self.picture_white_var.get())
+        save_config(config)
 
     def _cmap(self, default):
         """Name of the colour map to use for a plot whose own colour map is default."""
@@ -4402,37 +4616,41 @@ class FSPGuiApp:
             for owner in m.plane_mode_owners(obj) if eh else []:
                 label = ("expansion for port monitor — T_forward, T_backward [calc]" if owner == obj
                          else f"expansion on the modes of {owner} (same x) [calc]")
-                out.append((label, lambda fig, k, owner=owner: self._plot_expansion(fig, obj, owner, k)))
+                self._mode_result(out, label, lambda fig, k, owner=owner: self._plot_expansion(fig, obj, owner, k),
+                                  owner)
             for owner in m.plane_other_owners(obj) if eh and RegularGridInterpolator is not None else []:
                 label = (f"expansion on the modes of {owner} (x = {m._owner_x(owner):.4g} μm, "
                          f"another cross-section) [calc]")
-                out.append((label, lambda fig, k, owner=owner: self._plot_expansion(fig, obj, owner, k)))
+                self._mode_result(out, label, lambda fig, k, owner=owner: self._plot_expansion(fig, obj, owner, k),
+                                  owner)
         if m.stored_modes(obj):
-            out.append(("mode profiles — |E|² and index n [fsp]", lambda fig, k: self._plot_mode_profiles(fig, obj)))
-            out.append(("mode profiles — Ex … Hz [fsp]", lambda fig, k: self._plot_mode_components(fig, obj)))
+            self._mode_result(out, "mode profiles — |E|² and index n [fsp]",
+                              lambda fig, k: self._plot_mode_profiles(fig, obj), obj)
+            self._mode_result(out, "mode profiles — Ex … Hz [fsp]",
+                              lambda fig, k: self._plot_mode_components(fig, obj), obj)
             if RegularGridInterpolator is not None and len({x for x, _ in m._eh_planes()}) >= 2:
-                out.append((f"group index — n_g of the modes {self.TWO_PLANE_SUFFIX}",
-                            lambda fig, k: self._plot_group_index(fig, obj, k)))
-                out.append((f"phase — arg a(B)/a(A) of the modes {self.TWO_PLANE_SUFFIX}",
-                            lambda fig, k: self._plot_mode_phase(fig, obj, k)))
+                self._mode_result(out, f"group index — n_g of the modes {self.TWO_PLANE_SUFFIX}",
+                                  lambda fig, k: self._plot_group_index(fig, obj, k), obj)
+                self._mode_result(out, f"phase — arg a(B)/a(A) of the modes {self.TWO_PLANE_SUFFIX}",
+                                  lambda fig, k: self._plot_mode_phase(fig, obj, k), obj)
         if port is not None and self._source_object(obj) is not None:
             out.append(("time_signal, P0 — source pulse and spectrum [fsp]", lambda fig, k: self._plot_source_pulse(fig, obj)))
         mm = next((mon for mon in m.mode_monitors if mon["name"] == obj), None)
         if mm is not None:
             for plane in planes:
                 if obj in m.plane_mode_owners(plane):
-                    out.append((f"expansion of {plane} (same x) — T_forward, T_backward [calc]",
-                                lambda fig, k, plane=plane: self._plot_expansion(fig, plane, obj, k)))
+                    self._mode_result(out, f"expansion of {plane} (same x) — T_forward, T_backward [calc]",
+                                      lambda fig, k, plane=plane: self._plot_expansion(fig, plane, obj, k), obj)
         mon = next((mon for mon in m.other_monitors() if mon["name"] == obj), None)
         if mon is not None:
-            g = m.h5[mon["group"]]
             f_mon = m.object_freqs(mon["obj"])
             # a monitor set to record one frequency (e.g. to keep a long x-y plane small) has only that
             at = f"at {C0 / f_mon[0] * 1e9:.1f} nm only" if f_mon is not None and f_mon.size == 1 else "at λ"
-            if any(c in g for c in ("Ex", "Ey", "Ez")):
-                out.append((f"E — |E|² in the plane {at} [h5]", lambda fig, k: self._plot_monitor_2d(fig, mon, "E", k)))
-            if any(c in g for c in ("Hx", "Hy", "Hz")):
-                out.append((f"H — |H|² in the plane {at} [h5]", lambda fig, k: self._plot_monitor_2d(fig, mon, "H", k)))
+            tag = f"[{mon['source']}]"
+            if any(m.monitor_has(mon, c) for c in ("Ex", "Ey", "Ez")):
+                out.append((f"E — |E|² in the plane {at} {tag}", lambda fig, k: self._plot_monitor_2d(fig, mon, "E", k)))
+            if any(m.monitor_has(mon, c) for c in ("Hx", "Hy", "Hz")):
+                out.append((f"H — |H|² in the plane {at} {tag}", lambda fig, k: self._plot_monitor_2d(fig, mon, "H", k)))
         if obj == self.PORTS_OBJECT:
             out.append(("S — |S|² of the port modes [calc]", lambda fig, k: self._plot_port_S(fig, k)))
         return out
@@ -4451,10 +4669,11 @@ class FSPGuiApp:
             out.append(("All planes — |S_i1|² from their power [calc]", lambda fig, k: self._plot_s_parameters(fig, k)))
         if RegularGridInterpolator is not None and m.power_reference() is not None and any(
                 all(m.plane_has(n, c) for c in ("Ey", "Ez", "Hy", "Hz")) for n in planes):
-            for pt in m.ports:
-                for mode, (num, _) in enumerate(m.stored_modes(pt["name"])[:4]):
-                    out.append((f"All planes — expanded on mode {num} of {pt['name']} [calc]",
-                                lambda fig, k, owner=pt["name"], mode=mode: self._plot_planes_on_mode(fig, owner, mode, k)))
+            for pt in m.ports:  # one mode at a time, chosen in the mode row
+                if m.stored_modes(pt["name"]):
+                    self._mode_result(out, f"All planes — expanded on a mode of {pt['name']} [calc]",
+                                      lambda fig, k, owner=pt["name"]: self._plot_planes_on_mode(fig, owner, k),
+                                      pt["name"], allow_all=False)
         if any(m.stored_modes(pt["name"]) for pt in m.ports) or m.mode_monitors:
             out.append(("All ports — mode profiles [fsp]", lambda fig, k: self._plot_cross_sections_and_modes(fig, ALL_OBJECTS)))
         if m.structures:
@@ -4471,6 +4690,7 @@ class FSPGuiApp:
         if self.model is None:
             return
         obj = self.port_var.get()
+        self._result_modes = {}  # filled again by the entries
         own = [] if obj == ALL_OBJECTS else self._object_entries(obj)
         model = self._model_entries()
         entries = own + ([(self.RESULT_SEPARATOR, None)] if own and model else []) + model
@@ -4565,6 +4785,7 @@ class FSPGuiApp:
             pady=4,
             tooltip=f"Copy the plot as a picture ({PICTURE_DPI} dpi) to the clipboard",
         ).pack(side=tk.RIGHT, padx=6)
+        self._build_white_check(top, THEME["bar_bg"]).pack(side=tk.RIGHT, padx=(6, 0))
         self._build_colormap_controls(top, THEME["bar_bg"]).pack(side=tk.RIGHT, padx=6)
 
         self.popout_fig = Figure(figsize=(10.2, 6.8), dpi=100, facecolor="#12151a")
@@ -4587,6 +4808,7 @@ class FSPGuiApp:
             return False
         self._last_result = self.result_var.get()
         self._sync_pair_bar()
+        self._sync_mode_bar()
         ok = self._render_with_status(self.fig)
         self.mpl_canvas.draw_idle()
         if self.popout_win is not None and self.popout_win.winfo_exists():
@@ -4619,6 +4841,7 @@ class FSPGuiApp:
         fig.clear()
         res_kind = self.result_var.get()
         func = self._result_funcs.get(res_kind)
+        self._begin_export()
         try:
             if func is None:
                 raise RuntimeError("Choose a result: this one is not available for the selected object.")
@@ -4718,14 +4941,11 @@ class FSPGuiApp:
         )
         fig.set_layout_engine("constrained")
 
-        # Format export TSV for the first/selected port
-        pname, y, z, n_mat, e2_mat = export_blocks[0]
-        self._store_grid_export(
-            f"Stored Mode |E|^2 & Refractive Index for {pname}",
-            y,
-            z,
-            [("n", n_mat), ("E2_norm", e2_mat)],
-        )
+        # one table per plane shown (each has its own grid)
+        for pname, y, z, n_mat, e2_mat in export_blocks:
+            self._store_grid_export(f"Stored mode 1 |E|^2 (normalised) and refractive index of {pname} "
+                                    f"(x={port_x_map.get(pname, 0.0):.4g} um)", y, z,
+                                    [("n", n_mat), ("E2_norm", e2_mat)])
 
     def _plot_simulated_port_fields(self, fig: Figure, port_sel: str, k_freq: int):
         """|E|² recorded in the y-z planes of the ports and field monitors, from the .h5 file or
@@ -4752,7 +4972,7 @@ class FSPGuiApp:
             ax.set_visible(False)
 
         im = None
-        first_export = None
+        exports = []
         port_names = {pt["name"] for pt in self.model.ports}
         for j, name in enumerate(show):
             ax = axs.ravel()[j]
@@ -4780,8 +5000,7 @@ class FSPGuiApp:
             ax.set_xlabel("y (μm)")
             if j % ncols == 0:
                 ax.set_ylabel("z (μm)")
-            if first_export is None:
-                first_export = (name, yy, z, E2_norm)
+            exports.append((name, x, yy, z, E2_norm))
 
         if im is not None:
             cb = fig.colorbar(im, ax=axs.ravel()[:len(show)].tolist(), shrink=0.8)
@@ -4795,14 +5014,9 @@ class FSPGuiApp:
             fontweight="bold",
         )
         fig.set_layout_engine("constrained")
-        if first_export:
-            pname, yy, z, mat = first_export
-            self._store_grid_export(
-                f"Simulated |E|^2 ({pname}, lambda={lam[k_freq]:.1f} nm)",
-                yy,
-                z,
-                [("E2_norm", mat)],
-            )
+        for pname, x, yy, z, mat in exports:  # one table per plane shown
+            self._store_grid_export(f"Simulated |E|^2 (normalised) in {pname} (x={x:.4g} um), "
+                                    f"lambda={lam[k_freq]:.1f} nm", yy, z, [("E2_norm", mat)])
 
     def _plot_plane_power(self, fig: Figure, port_sel: str, k_freq: int):
         """Power through the port and field monitor planes along x, relative to the first plane:
@@ -4863,9 +5077,12 @@ class FSPGuiApp:
         a1.set_ylim(bottom=0, top=max(1.1, max(rel) * 1.15))
 
         in_mode = {n: t for n, _, t, _ in mode_pts}
-        rows = ["plane\tx_um\tP_over_P_first\tT_forward_mode1"] + [
+        rows = [f"# Power through the planes along x, lambda={lam[k_freq]:.1f} nm (P / P({ref_name}); "
+                f"T_forward_mode1: in mode 1 of the port at that x)",
+                f"plane\tx_um\tP_over_P_{ref_name.replace(' ', '_')}\tT_forward_mode1"] + [
             f"{n}\t{x:.4f}\t{r:.6g}\t{in_mode[n]:.6g}" if n in in_mode else f"{n}\t{x:.4f}\t{r:.6g}\t"
             for (n, x, _), r in zip(planes, rel)]
+        self._add_export(rows, f"Power through {len(planes)} planes along x, lambda={lam[k_freq]:.1f} nm")
         if has_spectra:
             a2 = axs[1]
             _, lam_all, _ = self.model.get_frequencies_and_wavelengths()
@@ -4873,10 +5090,13 @@ class FSPGuiApp:
             ref_spec = ps if ps is not None else spectra[ref_name]
             cmap = matplotlib.colormaps["viridis"]
             shown = [pl for pl in planes if ref_name == "source" or pl[0] != ref_name]
+            spec_header, spec_cols = [], []
             for i, (name, x, _) in enumerate(shown, start=1):
                 t = spectra[name] / np.where(ref_spec == 0, np.nan, ref_spec)
                 a2.plot(lam_all[order], t[order], lw=1.4, color=cmap(i / max(1, len(planes) - 1)),
                         label=f"{name} (x={x:.4g} μm)")
+                spec_header.append(f"{name} (x={x:.4g} um)".replace(" ", "_"))
+                spec_cols.append(t[order])
             a2.axvline(lam[k_freq], color=THEME["text_dim"], ls=":", lw=1)
             a2.set_xlabel("Wavelength λ (nm)")
             a2.set_ylabel(f"P / P({ref_name})")
@@ -4884,9 +5104,9 @@ class FSPGuiApp:
             a2.grid(alpha=0.25, color=THEME["grid_axis"])
             a2.legend(fontsize=7.5, facecolor="#1a1e25", edgecolor=THEME["border"], labelcolor=THEME["text"],
                       loc="best", framealpha=0.85)
+            self._store_columns(f"Power spectrum through each plane, P / P({ref_name})", lam_all[order],
+                                spec_header, spec_cols)
         fig.set_layout_engine("constrained")
-        self.last_exported_tsv = "\n".join(rows)
-        self.last_exported_desc = f"Power through {len(planes)} planes, lambda={lam[k_freq]:.1f} nm"
 
     def _plot_s_parameters(self, fig: Figure, k_freq: int):
         """|S_i1|^2 of every plane from the stored powers: P_i / P_source (all modes) and, where the
@@ -4948,9 +5168,9 @@ class FSPGuiApp:
                      f"  (relative to {ref_plane}: the field file has no absolute power scale, so no |S11|²)"),
                      color=THEME["text"], fontsize=10.5, fontweight="bold")
         fig.set_layout_engine("constrained")
-        rows = ["\t".join(header)] + ["\t".join([f"{l:.3f}"] + [f"{c[j]:.6g}" for c in cols]) for j, l in enumerate(lam_s)]
-        self.last_exported_tsv = "\n".join(rows)
-        self.last_exported_desc = f"S-parameter magnitudes ({len(cols)} columns x {len(lam_s)} wavelengths)"
+        self._store_columns("S-parameter magnitudes from the stored powers (left graph: |S|^2_<plane>; "
+                            "right graph: |S|^2_mode_<plane> and |S11|^2_estimate; the graphs show them in dB)",
+                            lam_s, header, cols)
 
     def _plot_layout_top_view(self, fig: Figure, port_sel: str):
         a1, a2 = fig.subplots(2, 1, gridspec_kw={"height_ratios": [1.35, 1.0]})
@@ -5020,8 +5240,11 @@ class FSPGuiApp:
                 rows.append(f"structure\t{st['name']}\t{vx:.4f}\t{vy:.4f}\t{st['zmin']:.4f}\t{st['zmax']:.4f}")
         for pt in self.model.ports:
             rows.append(f"port\t{pt['name']}\t{pt['x']:.4f}\t{pt['y']:.4f}\t{pt['zmin']:.4f}\t{pt['zmax']:.4f}")
-        self.last_exported_tsv = "\n".join(rows)
-        self.last_exported_desc = "Top-View Geometry Polygons & Port Coordinates"
+        if self.model.fdtd_box:  # its four corners
+            fx0, fx1, fy0, fy1, fz0, fz1 = self.model.fdtd_box
+            for vx, vy in ((fx0, fy0), (fx1, fy0), (fx1, fy1), (fx0, fy1)):
+                rows.append(f"fdtd_region\tFDTD\t{vx:.4f}\t{vy:.4f}\t{fz0:.4f}\t{fz1:.4f}")
+        self._add_export(rows, "Top-view geometry: structure polygons, ports and FDTD region")
 
     def _source_object(self, port_name):
         """The stored source of a port (its '<port> Mode Source', with time_signal), or None."""
@@ -5061,11 +5284,15 @@ class FSPGuiApp:
             a2.grid(alpha=0.25, color=THEME["grid_axis"])
 
         fig.set_layout_engine("constrained")
-        rows = ["time_fs\treal_signal\timag_signal"]
+        rows = [f"# {src_ob.name.split('::')[-1]} time pulse", "time_fs\treal_signal\timag_signal"]
         for tv, sv in zip(t_fs, sig):
             rows.append(f"{tv:.4f}\t{ float(np.real(sv)):.6e}\t{float(np.imag(sv)):.6e}")
-        self.last_exported_tsv = "\n".join(rows)
-        self.last_exported_desc = f"Source Time Pulse ({len(t_fs)} samples)"
+        self._add_export(rows, f"Source time pulse ({len(t_fs)} samples)")
+        if f_vec.size and p0.size == f_vec.size:
+            o = np.argsort(lam_nm)
+            self._store_columns(f"{src_ob.name.split('::')[-1]} source spectrum P0", lam_nm[o],
+                                ["P0_normalised", "P0"],
+                                [(np.abs(p0) / max(float(np.abs(p0).max()), 1e-30))[o], np.abs(p0)[o]])
 
     # ------------------------------------------------------------------
     # Results of One Object (named as in Lumerical)
@@ -5174,7 +5401,6 @@ class FSPGuiApp:
         header, cols = ["wavelength_nm", "T"], [T[order]]
         a1.plot(lam_s, T[order], lw=2, color=THEME["monitor_cyan"], label="T (all power through the plane)")
         a2.plot(lam_s, 10 * np.log10(np.clip(T[order], 1e-12, None)), lw=2, color=THEME["monitor_cyan"], label="T")
-        colors = ["#ffd700", "#ff922b", "#c7a8ff", "#7ee2b0"]
         i = 0
         for owner in m.plane_mode_owners(name):
             for mode, (num, neff) in enumerate(m.stored_modes(owner)):
@@ -5183,8 +5409,9 @@ class FSPGuiApp:
                     continue
                 tf = ex["T_forward"][order]
                 lbl = f"in mode {num} of {owner} (n_eff={neff:.4f})"
-                a1.plot(lam_s, tf, ls="--", lw=1.6, color=colors[i % 4], label=lbl)
-                a2.plot(lam_s, 10 * np.log10(np.clip(tf, 1e-12, None)), ls="--", lw=1.6, color=colors[i % 4], label=lbl)
+                color = self.MODE_COLORS[i % len(self.MODE_COLORS)]
+                a1.plot(lam_s, tf, ls="--", lw=1.6, color=color, label=lbl)
+                a2.plot(lam_s, 10 * np.log10(np.clip(tf, 1e-12, None)), ls="--", lw=1.6, color=color, label=lbl)
                 header.append(f"T_forward_mode{num}_{owner}")
                 cols.append(tf)
                 i += 1
@@ -5201,7 +5428,8 @@ class FSPGuiApp:
         a2.set_title("in dB", fontsize=9.5)
         fig.suptitle(f"{self._lum_name(name)} › T", color=THEME["text"], fontsize=10.5, fontweight="bold")
         fig.set_layout_engine("constrained")
-        self._store_columns(f"{self._lum_name(name)} T ({norm})", lam_s, header, cols)
+        self._store_columns(f"{self._lum_name(name)} T ({norm}); the right graph is 10*log10 of these columns",
+                            lam_s, header, cols)
 
     def _plot_expansion(self, fig: Figure, name, owner, k):
         """T_forward (towards +x) and T_backward (towards -x) of each stored mode of `owner` in the
@@ -5216,19 +5444,22 @@ class FSPGuiApp:
         T = m.plane_transmission(name)
         if T is not None:
             a1.plot(lam_s, T[order], color=THEME["text_muted"], lw=1.2, ls=":", label="T (all power)")
-        colors = ["#ffd700", "#ff922b", "#c7a8ff", "#7ee2b0"]
-        for mode, (num, neff) in enumerate(m.stored_modes(owner)):
+            header.append("T_all_power")
+            cols.append(T[order])
+        stored = m.stored_modes(owner)
+        for mode in self._chosen_modes(owner):
+            num, neff = stored[mode]
             ex = m.plane_expansion(name, owner, mode)
             if ex is None or ex["T_forward"] is None:
                 continue
             tf, tb = ex["T_forward"][order], ex["T_backward"][order]
-            c = colors[mode % 4]
+            c = self._mode_color(mode, len(stored))
             a1.plot(lam_s, tf, color=c, lw=1.8, label=f"T_forward, mode {num} (n_eff={neff:.4f})")
             a2.plot(lam_s, 10 * np.log10(np.clip(tf, 1e-10, None)), color=c, lw=1.8, label=f"T_forward, mode {num}")
             a2.plot(lam_s, 10 * np.log10(np.clip(tb, 1e-10, None)), color=c, lw=1.4, ls="--", label=f"T_backward, mode {num}")
             header += [f"T_forward_mode{num}", f"T_backward_mode{num}"]
             cols += [tf, tb]
-        if not cols:
+        if len(cols) == (T is not None):
             raise RuntimeError(f"The field in {name} could not be expanded on the modes of {owner}.")
         for ax in (a1, a2):
             ax.axvline(lam[k], color=THEME["text_dim"], ls=":", lw=1)
@@ -5249,10 +5480,11 @@ class FSPGuiApp:
                       f"an overlap with the modes of another cross-section)")
         fig.suptitle(title, color=THEME["text"], fontsize=10.5, fontweight="bold")
         fig.set_layout_engine("constrained")
-        self._store_columns(title.replace("\n", " "), lam_s, header, cols)
+        self._store_columns(title.replace("\n", " ") + " (left graph: T, right graph: dB)", lam_s, header, cols)
 
-    def _plot_planes_on_mode(self, fig: Figure, owner, mode, k):
-        """Every y-z plane expanded on one stored mode (e.g. mode 1 of the output port): how much of
+    def _plot_planes_on_mode(self, fig: Figure, owner, k):
+        """Every y-z plane expanded on one stored mode, the one chosen in the mode row (at first mode 1
+        of the port; e.g. of the output port): how much of
         the field in each plane looks like that mode, along x at the chosen λ and against λ. Where
         the cross-section of a plane differs from that of the mode, this is an overlap with the mode
         of another cross-section, not the power of an eigenmode of the plane."""
@@ -5260,6 +5492,7 @@ class FSPGuiApp:
         lam = m.get_frequencies_and_wavelengths()[1]
         order = np.argsort(lam)
         lam_s = lam[order]
+        mode = self._chosen_modes(owner, allow_all=False)[0]
         num, neff = m.stored_modes(owner)[mode]
         x_owner = m._owner_x(owner)
         rows = []
@@ -5310,7 +5543,12 @@ class FSPGuiApp:
                  + "\naway from the x of the mode: an overlap with the mode of another cross-section")
         fig.suptitle(title, color=THEME["text"], fontsize=10.5, fontweight="bold")
         fig.set_layout_engine("constrained")
-        self._store_columns(title.replace("\n", " "), lam_s, header, cols)
+        along = [f"# {title.splitlines()[0]}: along x at lambda={lam[k]:.1f} nm",
+                 "plane\tx_um\tT_forward_in_mode\tT_all_power"]
+        along += [f"{name}\t{x:.4f}\t{float(t[k]):.6g}\t" + (f"{float(tt[k]):.6g}" if tt is not None else "")
+                  for x, name, t, tt in rows]
+        self._add_export(along, f"{len(rows)} planes on mode {num} of {owner} along x")
+        self._store_columns(title.replace("\n", " ") + ": against wavelength", lam_s, header, cols)
 
     # colours of the modes in the plots between two planes (told apart on the dark background)
     MODE_COLORS = ("#ffd700", "#ff922b", "#c7a8ff", "#7ee2b0", "#3fc9ec", "#ff6b9a", "#a3e635", "#e5e7eb")
@@ -5322,12 +5560,13 @@ class FSPGuiApp:
         a, b = self._plane_pair(owner)
         lam_sel = float(m.get_frequencies_and_wavelengths()[1][k])
         out = []
-        for i in range(len(m.stored_modes(owner))):
+        chosen = self._chosen_modes(owner)
+        for i in chosen:
             try:
                 r = (m.mode_group_index(a, b, owner, i, lam_nm=lam_sel) if group_index
                      else m.mode_phase(a, b, owner, i))
             except (RuntimeError, ValueError, np.linalg.LinAlgError):
-                if i == 0:
+                if i == chosen[0]:
                     raise
                 continue
             out.append((i, r))
@@ -5356,7 +5595,8 @@ class FSPGuiApp:
         self._style_mpl_axes([a1, a2])
         header, cols, summary, fits = [], [], [], []
         lam_s = None
-        for (i, r), color in zip(res, itertools.cycle(self.MODE_COLORS)):
+        for i, r in res:
+            color = self._mode_color(i, len(m.stored_modes(owner)))
             o = np.argsort(r["lam_nm"])
             lam_s = r["lam_nm"][o]
             name = self._mode_label(owner, i, r)
@@ -5395,7 +5635,7 @@ class FSPGuiApp:
         fig.suptitle(title, color=THEME["text"], fontsize=10.5, fontweight="bold")
         fig.set_layout_engine("constrained")
         self._store_columns(title.replace("\n", " · "), lam_s, header, cols)
-        self.last_exported_tsv = "\n".join(summary) + "\n" + self.last_exported_tsv
+        self.last_exported_tsv = "\n".join(summary) + "\n" + self.last_exported_tsv  # before its one table
 
     def _plot_mode_phase(self, fig: Figure, owner, k):
         """The phase every stored mode of owner gains between the two chosen planes,
@@ -5408,7 +5648,8 @@ class FSPGuiApp:
         self._style_mpl_axes([a1, a2])
         header, cols = [], []
         lam_s = None
-        for (i, r), color in zip(res, itertools.cycle(self.MODE_COLORS)):
+        for i, r in res:
+            color = self._mode_color(i, len(m.stored_modes(owner)))
             o = np.argsort(r["lam_nm"])
             lam_s = r["lam_nm"][o]
             w = 2 * np.pi * r["f"]
@@ -5435,57 +5676,85 @@ class FSPGuiApp:
         self._store_columns(title.replace("\n", " · "), lam_s, header, cols)
 
     def _plot_mode_profiles(self, fig: Figure, owner):
-        """The stored refractive index and the |E|² of each stored mode of a port / mode monitor."""
+        """The stored refractive index and the |E|² of the stored modes of a port / mode monitor: all
+        of them (in rows when there are many), or the one chosen in the mode row."""
         m = self.model
-        modes = m.stored_modes(owner)[:4]
-        axs = fig.subplots(1, 1 + len(modes), squeeze=False).ravel()
+        stored = m.stored_modes(owner)
+        chosen = self._chosen_modes(owner)
+        panels = 1 + len(chosen)
+        ncols = panels if panels <= 5 else math.ceil(math.sqrt(panels * 1.6))
+        nrows = math.ceil(panels / ncols)
+        axs = fig.subplots(nrows, ncols, squeeze=False).ravel()
+        for ax in axs[panels:]:
+            ax.set_visible(False)
+        axs = axs[:panels]
         self._style_mpl_axes(list(axs))
-        y, z, M, _, mode_lam = m.stored_mode(owner, 0)
+        fs = 9.5 if panels <= 5 else 8 if panels <= 12 else 7
+        if panels > 5:
+            for ax in axs:
+                ax.tick_params(labelsize=7)
+        y, z, M, _, mode_lam = m.stored_mode(owner, chosen[0])
         im_n = self._colormesh(axs[0], y, z, M["n"], shading="auto", cmap="viridis")
-        axs[0].set_title("index n", fontsize=9.5)
+        axs[0].set_title("index n", fontsize=fs)
         export = [("n", M["n"])]
         im_e = None
-        for j, (num, neff) in enumerate(modes, start=1):
-            _, _, Mj, _, _ = m.stored_mode(owner, j - 1)
+        for j, i in enumerate(chosen, start=1):
+            num, neff = stored[i]
+            _, _, Mj, _, _ = m.stored_mode(owner, i)
             E2 = sum(np.abs(Mj[f"E{c}"]) ** 2 for c in "xyz")
             E2 = E2 / max(float(E2.max()), 1e-300)
             im_e = self._colormesh(axs[j], y, z, E2, shading="auto", cmap="inferno", vmin=0.0, vmax=1.0)
             axs[j].contour(y, z, M["n"], levels=[1.2, 1.445, 1.7, 2.5], colors="w", linewidths=0.5, alpha=0.7)
-            axs[j].set_title(f"mode {num}: |E|², n_eff = {neff:.4f}" if neff else f"mode {num}: |E|²", fontsize=9.5)
+            if panels <= 5:
+                title = f"mode {num}: |E|², n_eff = {neff:.4f}" if neff else f"mode {num}: |E|²"
+            else:  # in two lines: the panels are narrow
+                title = f"mode {num}\nn_eff = {neff:.4f}" if neff else f"mode {num}"
+            axs[j].set_title(title, fontsize=fs)
             export.append((f"E2_mode{num}", E2))
         self._zoom_to_field(axs, y, z, sum(A for name, A in export[1:]))
-        for ax in axs:
+        for j, ax in enumerate(axs):
             ax.set_aspect("equal")
-            ax.set_xlabel("y (μm)")
-        axs[0].set_ylabel("z (μm)")
-        for im, ax, label in ((im_n, axs[0], "n"), (im_e, list(axs[1:]), "|E|² (norm.)")):
+            if j + ncols >= panels:  # the lowest panel of its column
+                ax.set_xlabel("y (μm)", fontsize=None if panels <= 5 else 8)
+            if j % ncols == 0:
+                ax.set_ylabel("z (μm)", fontsize=None if panels <= 5 else 8)
+        # in rows, both colour bars at the right: one beside the first panel would widen its column
+        for im, ax, label in ((im_n, axs[0] if nrows == 1 else list(axs), "n"),
+                              (im_e, list(axs[1:]) if nrows == 1 else list(axs), "|E|² (norm.)")):
             if im is not None:
                 cb = fig.colorbar(im, ax=ax, shrink=0.7)
                 cb.set_label(label, color=THEME["text"])
                 cb.ax.yaxis.set_tick_params(color=THEME["text_muted"], labelcolor=THEME["text_muted"])
         at = f" (calculated at λ = {mode_lam:.1f} nm)" if mode_lam else ""
-        fig.suptitle(f"{self._lum_name(owner)} › mode profiles{at}", color=THEME["text"], fontsize=10.5, fontweight="bold")
+        which = f": {len(chosen)} modes" if len(chosen) > 1 else (
+            f": mode {stored[chosen[0]][0]} of {len(stored)}" if len(stored) > 1 else "")
+        fig.suptitle(f"{self._lum_name(owner)} › mode profiles{which}{at}", color=THEME["text"], fontsize=10.5,
+                     fontweight="bold")
         fig.set_layout_engine("constrained")
         self._store_grid_export(f"{self._lum_name(owner)} mode profiles", y, z, export)
 
     def _plot_mode_components(self, fig: Figure, owner):
-        """|Ex| .. |Hz| of each stored mode (a row per mode), each normalised to the largest of E or H."""
+        """|Ex| .. |Hz| of the stored modes (a row per mode: all of them, or the one chosen in the mode
+        row), each normalised to the largest of E or H."""
         m = self.model
-        modes = m.stored_modes(owner)[:3]
-        axs = fig.subplots(len(modes), 6, squeeze=False)
+        stored = m.stored_modes(owner)
+        chosen = self._chosen_modes(owner)
+        axs = fig.subplots(len(chosen), 6, squeeze=False)
         self._style_mpl_axes(axs)
+        fs = 8.5 if len(chosen) <= 4 else 7
         export, im, y, z = [], None, None, None
-        for i, (num, neff) in enumerate(modes):
-            y, z, M, _, _ = m.stored_mode(owner, i)
+        for i, mode in enumerate(chosen):
+            num, neff = stored[mode]
+            y, z, M, _, _ = m.stored_mode(owner, mode)
             for j, c in enumerate(("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")):
                 big = max(float(np.abs(M[c[0] + d]).max()) for d in "xyz") or 1.0
                 A = np.abs(M[c]) / big
                 im = self._colormesh(axs[i, j], y, z, A, shading="auto", cmap="magma", vmin=0.0, vmax=1.0)
-                axs[i, j].set_title(f"|{c}|, mode {num}", fontsize=8.5)
+                axs[i, j].set_title(f"|{c}|, mode {num}", fontsize=fs)
                 axs[i, j].set_aspect("equal")
-                axs[i, j].tick_params(labelsize=7)
+                axs[i, j].tick_params(labelsize=7 if len(chosen) <= 4 else 6)
                 export.append((f"abs_{c}_mode{num}", A))
-            axs[i, 0].set_ylabel(f"n_eff={neff:.4f}\nz (μm)" if neff else "z (μm)", fontsize=8)
+            axs[i, 0].set_ylabel(f"n_eff={neff:.4f}\nz (μm)" if neff else "z (μm)", fontsize=8 if len(chosen) <= 4 else 7)
         self._zoom_to_field(axs.ravel(), y, z, sum(A for _, A in export))
         for ax in axs[-1]:
             ax.set_xlabel("y (μm)", fontsize=8)
@@ -5501,8 +5770,7 @@ class FSPGuiApp:
     def _plot_monitor_2d(self, fig: Figure, mon, quantity, k):
         """|E|² or |H|² recorded by a monitor in a plane along the device (x-y or x-z): in dB and linear."""
         m = self.model
-        g = m.h5[mon["group"]]
-        comps = [c for c in (quantity + "x", quantity + "y", quantity + "z") if c in g]
+        comps = [c for c in (quantity + "x", quantity + "y", quantity + "z") if m.monitor_has(mon, c)]
         F2, lam = None, None
         for c in comps:
             a, lam = m.monitor_field(mon, c, k)
@@ -5516,6 +5784,7 @@ class FSPGuiApp:
         self._style_mpl_axes(list(axs))
         ims = [self._colormesh(axs[0], u_s, v, dB, shading="auto", cmap="inferno", vmin=-40, vmax=0, rasterized=True),
                self._colormesh(axs[1], u_s, v, F2n, shading="auto", cmap="inferno", vmin=0, vmax=1, rasterized=True)]
+        at = m.monitor_position(mon)
         if mon["u"] == "x":
             for ax in axs:
                 for pt in m.ports:
@@ -5523,18 +5792,26 @@ class FSPGuiApp:
                 for fm in m.field_monitors:
                     if fm["has_data"]:
                         ax.axvline(fm["x"], color=THEME["monitor_cyan"], ls=":", lw=0.8)
+        if mon["normal"] == "z":  # an x-y plane: the outlines of the structures it cuts
+            for st in m.structures:
+                if st["is_background"] or not st["zmin"] - 1e-6 <= at <= st["zmax"] + 1e-6:
+                    continue
+                xs, ys = zip(*st["xy_poly"])
+                for ax in axs:
+                    ax.plot(xs + xs[:1], ys + ys[:1], color="w", lw=0.6, alpha=0.6)
+            for ax in axs:
+                ax.set_xlim(u_s[0], u_s[-1])
+                ax.set_ylim(v[0], v[-1])
         for ax, im, label in zip(axs, ims, ("dB", "norm.")):
             ax.set_ylabel(f"{mon['v']} (μm)")
             cb = fig.colorbar(im, ax=ax, shrink=0.85)
             cb.set_label(label, color=THEME["text"])
             cb.ax.yaxis.set_tick_params(color=THEME["text_muted"], labelcolor=THEME["text_muted"])
         axs[1].set_xlabel(f"{mon['u']} (μm)")
-        missing = [quantity + d for d in "xyz" if quantity + d not in g]
+        missing = [quantity + d for d in "xyz" if not m.monitor_has(mon, quantity + d)]
         note = f" (without {', '.join(missing)}: not recorded)" if missing else ""
         axs[0].set_title(f"|{quantity}|² in dB{note}", fontsize=9.5)
         axs[1].set_title(f"|{quantity}|² (linear)", fontsize=9.5)
-        at = float(np.ravel(g[mon["normal"]][()])[0])
-        at = at * 1e6 if abs(at) < 1e-2 and at else at
         title = f"{mon['name']} › {quantity}    λ = {lam:.1f} nm, {mon['normal']} = {at:.4g} μm" if lam else \
             f"{mon['name']} › {quantity}"
         f_mon = m.object_freqs(mon["obj"])
@@ -5547,8 +5824,10 @@ class FSPGuiApp:
         fig.suptitle(title, color=THEME["warning"] if other else THEME["text"], fontsize=10.5, fontweight="bold")
         fig.set_layout_engine("constrained")
         es = max(1, len(u) // 400)
-        self._store_grid_export(f"{mon['name']} |{quantity}|^2 (dB)", u[::es], v,
-                                [(f"{quantity}2_dB", 10 * np.log10(F2[:, ::es] / max(float(F2.max()), 1e-300) + 1e-12))],
+        F2e = F2[:, ::es] / max(float(F2.max()), 1e-300)
+        self._store_grid_export(f"{mon['name']} |{quantity}|^2 (normalised and in dB), lambda={lam:.2f} nm"
+                                if lam else f"{mon['name']} |{quantity}|^2", u[::es], v,
+                                [(f"{quantity}2_norm", F2e), (f"{quantity}2_dB", 10 * np.log10(F2e + 1e-12))],
                                 u_name=f"{mon['u']}_um", v_name=f"{mon['v']}_um")
 
     def _plot_port_S(self, fig: Figure, k):
@@ -5601,12 +5880,29 @@ class FSPGuiApp:
         fig.set_layout_engine("constrained")
         self._store_columns(f"{self.PORTS_OBJECT} S", lam_s, header, cols)
 
-    def _store_columns(self, title, lam_s, header, cols):
-        """Columns against wavelength as a tab-separated table for the clipboard."""
-        rows = [f"# {title}", "\t".join(["wavelength_nm"] + [h for h in header if h != "wavelength_nm"])]
-        rows += ["\t".join([f"{lv:.3f}"] + [f"{c[i]:.6g}" for c in cols]) for i, lv in enumerate(lam_s)]
-        self.last_exported_tsv = "\n".join(rows)
-        self.last_exported_desc = f"{title} ({len(cols)} columns x {len(lam_s)} wavelengths)"
+    # The data of a plot is exported as one table per graph (or per group of graphs on the same
+    # axes): every plot function adds the tables of all the graphs it draws, separated by an empty
+    # line, each starting with a '# title' line.
+    def _begin_export(self):
+        """Forget the tables of the previous plot (a plot that fails exports nothing)."""
+        self.last_exported_tsv = ""
+        self.last_exported_desc = ""
+        self._export_titles = []
+
+    def _add_export(self, lines, desc):
+        """Add one table (a list of lines) to the export of the current plot."""
+        text = "\n".join(lines)
+        titles = self.__dict__.setdefault("_export_titles", [])
+        titles.append(desc)
+        self.last_exported_tsv = f"{self.last_exported_tsv}\n\n{text}" if self.last_exported_tsv else text
+        self.last_exported_desc = titles[0] if len(titles) == 1 else \
+            f"{len(titles)} tables: {titles[0]} + {len(titles) - 1} more"
+
+    def _store_columns(self, title, lam_s, header, cols, x_name="wavelength_nm", x_fmt=".3f"):
+        """Columns against wavelength (or another variable) as a tab-separated table."""
+        rows = [f"# {title}", "\t".join([x_name] + [h for h in header if h != x_name])]
+        rows += ["\t".join([f"{lv:{x_fmt}}"] + [f"{c[i]:.6g}" for c in cols]) for i, lv in enumerate(lam_s)]
+        self._add_export(rows, f"{title} ({len(cols)} columns x {len(lam_s)} rows)")
 
     def _store_grid_export(self, title, u_arr, v_arr, named_matrices, u_name="y_um", v_name="z_um"):
         """Formats 2D grid data (v_arr × u_arr) into a clean tab-separated table for clipboard export."""
@@ -5622,8 +5918,7 @@ class FSPGuiApp:
                 for _, mat in named_matrices:
                     row.append(f"{float(np.real(mat[iv, iu])):.6g}")
                 lines.append("\t".join(row))
-        self.last_exported_tsv = "\n".join(lines)
-        self.last_exported_desc = f"{title} ({len(lines) - 3} data rows)"
+        self._add_export(lines, f"{title} ({len(lines) - 3} data rows)")
 
     # ==================================================================
     # Installation and Updates
@@ -6123,14 +6418,21 @@ class FSPGuiApp:
             messagebox.showinfo("No Plot to Copy", "Please open an .fsp file and plot a result first.")
             return
         try:
+            white = bool(self.picture_white_var.get())
             with self.busy("Copying the picture"):
-                png = figure_png(fig)
+                try:
+                    with figure_on_white(fig) if white else contextlib.nullcontext():
+                        png = figure_png(fig)
+                finally:
+                    if white:
+                        fig.canvas.draw_idle()
                 copy_png_to_clipboard(png)
         except Exception as err:
             self.set_status(f"\u2717 The picture could not be copied: {err}", "error")
             return
         w, h = (int(round(v * PICTURE_DPI)) for v in fig.get_size_inches())
-        self.set_status(f"\u2713 Picture copied to the clipboard ({w} \u00d7 {h} pixels): paste it into a document", "ok")
+        on = ", on white" if white else ""
+        self.set_status(f"\u2713 Picture copied to the clipboard ({w} \u00d7 {h} pixels{on}): paste it into a document", "ok")
 
 
 def main(argv=None):

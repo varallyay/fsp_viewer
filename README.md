@@ -2,7 +2,7 @@
 
 <img src="icon.png" width="96" alt="FSP Viewer icon: a black square on a yellow background">
 
-**Version 0.2.12** — see [Version History](#version-history).
+**Version 0.2.14** — see [Version History](#version-history).
 
 View Ansys Lumerical FDTD project files (`.fsp`), plot their results and save their geometry as GDS **without a Lumerical license** — as a ready-to-run application that needs no Python, for Windows, macOS and Linux (see [Download](#download)), or as a Python program on any system.
 
@@ -117,7 +117,7 @@ So a new `fsp_gui.py` pushed to GitHub reaches the Python copies at once, and th
 | **Result** | The results of the object that the open files hold or that can be calculated from them, then the analyses of the whole model (see *Result plots*) |
 | **λ** | The wavelength of single-wavelength field plots, from the frequencies of the monitors |
 | **Plot** | Draw the selected result |
-| **Export Data** | Copy the numbers of the current plot to the clipboard as a tab-separated table (for a spreadsheet) |
+| **Export Data** | Copy the numbers of every graph of the current plot to the clipboard as tab-separated tables (for a spreadsheet): one table per graph, or per set of graphs drawn from the same numbers, each starting with a `# title` line and separated by an empty line |
 
 The window title names the open project, and the `.h5` field file in brackets when one is open: `FSP Viewer — model.fsp (model_output.h5)`.
 
@@ -142,7 +142,9 @@ A read-only inspector with line numbers and syntax colours:
 - **Filter** shows only the lines that contain a text; **Copy Text** copies the page to the clipboard.
 
 ### Result plots
-The plot is drawn in the large panel on the right, with the matplotlib toolbar (zoom, pan, save as image); **Legends can be moved**: drag one with the pointer to where it hides no important curve (not while the zoom or pan of the toolbar is on); the place is remembered for that result until the program closes, so it stays there when the plot is drawn again (e.g. at another wavelength, or in the separate window), and Copy Picture copies it where it is. **↗ Separate Window** opens it in a window of its own; **Copy Picture** copies it to the clipboard as a picture (200 dpi; on Linux this needs `xclip` or `wl-clipboard`), and **📋 Export Data** copies its numbers as a table. **Colors** chooses the colour map of the colour plots (fields, refractive index, XZ propagation): *Default* keeps each plot's own (viridis for n, inferno for \|E\|², magma for the field components), or plasma, viridis, inferno, magma, cividis, turbo, jet, Spectral, rainbow, hot, coolwarm, RdBu, bone, gray; **Reverse** runs the scale the other way. The plot is recoloured without being computed again, and the choice is remembered.
+The plot is drawn in the large panel on the right, with the matplotlib toolbar (zoom, pan, save as image); **Legends can be moved**: drag one with the pointer to where it hides no important curve (not while the zoom or pan of the toolbar is on); the place is remembered for that result until the program closes, so it stays there when the plot is drawn again (e.g. at another wavelength, or in the separate window), and Copy Picture copies it where it is. **↗ Separate Window** opens it in a window of its own; **Copy Picture** copies it to the clipboard as a picture (200 dpi; on Linux this needs `xclip` or `wl-clipboard`), with **White** checked on a white background for white slides and documents (dark text, axes and grid; bright curves, outlines and structures darkened; the colour maps keep their colours; the plot on the screen stays dark; the choice is remembered), and **📋 Export Data** copies the numbers of all its graphs as tables (e.g. *All planes — T along x and vs λ*: the table along x and the table against λ; *All ports — mode profiles*: one table of n and \|E\|² per plane). Colour maps are exported on at most 200 × 200 points each. **Colors** chooses the colour map of the colour plots (fields, refractive index, XZ propagation): *Default* keeps each plot's own (viridis for n, inferno for \|E\|², magma for the field components), or plasma, viridis, inferno, magma, cividis, turbo, jet, Spectral, rainbow, hot, coolwarm, RdBu, bone, gray; **Reverse** runs the scale the other way. The plot is recoloured without being computed again, and the choice is remembered.
+
+**Mode** — the results of the stored modes of a port or mode expansion monitor (*mode profiles*, *expansion …*, *group index*, *phase*, *All planes — expanded on a mode of …*) show a row **Mode** above the plot when there is more than one mode: *All N modes* shows every stored mode (the mode profiles in rows when there are more than four), or one mode alone is chosen from the list, where each mode is named with its number, n_eff and main transverse field component (e.g. `mode 11 · n_eff = 2.1962 · E_z 96 %`); **◀ ▶** step to the previous / next mode. The choice is kept for that port or monitor, in all its results, and Export Data copies the modes shown.
 
 The **Result** list is made for the open files: it lists what the selected object has, named as Lumerical names it (`getresult`), and marks where each result comes from — **[fsp]** stored in the `.fsp`, **[h5]** stored in the `.h5` field file, **[calc]** calculated by the viewer from them. Lumerical does not store `P`, `T`, the mode expansions or `S`: it calculates them from the fields when asked, and so does the viewer (a `power` result stored with a monitor is used as it is).
 
@@ -154,16 +156,16 @@ The **Result** list is made for the open files: it lists what the selected objec
 | port | **expansion for port monitor** | T_forward (towards +x) and T_backward (towards −x) of each stored port mode: the recorded field expanded on the modes |
 | field monitor at the x of a port | **expansion on the modes of …** | The same with the modes of that port |
 | port, field monitor | **expansion on the modes of … (another cross-section)** | The same with the modes of a port or mode expansion monitor at another x, interpolated onto the plane: how much of the field looks like that mode, e.g. like the mode of the output port part-way along a taper. Where the cross-sections differ this is an overlap, not the power of an eigenmode of the plane |
-| port, mode expansion monitor | **mode profiles** | The refractive index and \|E\|² of each stored mode, with n_eff; or \|Ex\| … \|Hz\| of each mode |
+| port, mode expansion monitor | **mode profiles** | The refractive index and \|E\|² of every stored mode (or of the one chosen in the row *Mode*), with n_eff; or \|Ex\| … \|Hz\| of each mode |
 | | **group index — between two planes** | n_g(λ) of each stored mode, n_g = (c/L) dφ/dω, from the phase φ it gains between two y-z planes chosen in the row *Between planes* above the plot (at first: the two planes farthest apart in the stretch of uniform cross-section around the port or monitor; **Auto** goes back to them). The values at the chosen λ and the band averages are in the legend; beside them the power in each mode at both planes, because a mode with little power has a noisy phase. See [Group index of the modes](#group-index-of-the-modes) |
 | | **phase — between two planes** | The phase φ = arg[a(B)/a(A)] each mode gains between the two planes, unwrapped, and what is left of it after a straight line in ω (the group delay) is taken out: its curvature is the group-velocity dispersion, its scatter the noise |
 | source port | **time_signal, P0** | The stored pulse of the source and its stored power spectrum |
 | `FDTD::ports` | **S** | \|S_i1\|² of every port mode, from the port mode expansions: the power leaving through each port in each mode over the power the source injects (magnitudes; the mode phases are not stored) |
-| other 2D monitors (x-y, x-z planes) | **E**, **H** | \|E\|² (\|H\|²) along the device in dB and linear, with the ports and field monitors marked (the components the monitor recorded); at the frequencies the monitor recorded — often only one, then named in the Result list |
+| other 2D monitors (x-y, x-z planes) | **E**, **H** | \|E\|² (\|H\|²) along the device in dB and linear, with the ports and field monitors marked, and on an x-y plane the outlines of the structures it cuts (the components the monitor recorded); at the frequencies the monitor recorded — often only one, then named in the Result list. Read from the `.h5` field file, or from the `.fsp` itself when the project keeps the monitor data there (one frequency is read at a time) |
 | *whole model* | **All planes — T along x and vs λ** | T through every port and field-monitor plane along the device at λ (open diamonds: the part in mode 1 of the port at that x), and their spectra |
 | | **All planes — E** | \|E\|² in up to eight planes side by side |
 | | **All planes — \|S_i1\|² from their power** | P_i / P_source of every plane in dB, and the part in the stored mode |
-| | **All planes — expanded on mode … of a port** | Every plane expanded on one mode of a port (e.g. mode 1 of the output port), along x at λ next to all the power through the plane, and against λ: where along the device the light takes the shape of that mode |
+| | **All planes — expanded on a mode of a port** | Every plane expanded on one mode of a port, chosen in the row *Mode* (at first mode 1; e.g. mode 1 of the output port), along x at λ next to all the power through the plane, and against λ: where along the device the light takes the shape of that mode |
 | | **All ports — mode profiles**, **Top view**, **Source** | The modes of all ports; the layout with the FDTD region and ports; the source pulse |
 
 ### Group index of the modes
@@ -220,7 +222,7 @@ The parameters at the top of `fsp_gui.py`:
 | Parameter | Default | Meaning |
 | :--- | :--- | :--- |
 | `APP_NAME` | `"FSP Viewer"` | Window title and name of the installed application |
-| `APP_VERSION` | `"0.2.12"` | Version number; decides whether a copy on GitHub is newer (for the applications: the version tag of the release) |
+| `APP_VERSION` | `"0.2.14"` | Version number; decides whether a copy on GitHub is newer (for the applications: the version tag of the release) |
 | `APP_ICON_YELLOW`, `APP_ICON_BLACK` | `"#ffd700"`, `"#000000"` | Colours of the icon |
 | `APP_ICON_SQUARE` | `0.5` | Side of the black square, as a fraction of the yellow field |
 | `APP_ICON_MARGIN` | `0.1` | Transparent margin on each side, as a fraction of the icon size |
@@ -319,7 +321,7 @@ print(g["ng_at"], g["ng_band"])                     # n_g of mode 1 at 1310 nm, 
 
 ## Where the data is
 
-- **`.fsp`** holds the full model: object properties, the material database, GDS polygons, mesh, and port mode profiles (E, H and index). For DFT monitors it stores only coordinates and frequencies, **not** the field data.
+- **`.fsp`** holds the full model: object properties, the material database, GDS polygons, mesh, and port mode profiles (E, H and index). Whether it also holds the fields of the DFT monitors depends on how the project was saved: a project saved with its results keeps them (y-z planes, and x-y / x-z planes such as `xy_si`, `xz`, with `Ex … Hz` shaped `(x, y, z, n_freq)` in SI units), else only their coordinates and frequencies are stored and the fields are in the `.h5`.
 - **`.h5`** holds the monitor fields. Each `MonitorN` group has `x`, `y`, `z` in µm and float32 arrays `Ex … Hz` shaped `(z, y, x, 2·n_freq)`, with the last axis ordered `[Re f1, Im f1, Re f2, Im f2, …]`. Monitor names and frequencies are not in the `.h5`; take them from the `.fsp`. The fields have no absolute power scale that matches the source power `P0` of the `.fsp`, so powers from them are given relative to the first plane at the source. Every frequency of a component is compressed together: the viewer reads a component whole, once, and keeps it (up to 512 MB in all).
 
 ## File format (reverse-engineered)
@@ -348,6 +350,15 @@ Nodes tagged `1000` (structures and layer-builder internals) start with a partly
 ---
 
 ## Version History
+
+### 0.2.14 — 2026-12-18
+- **Every stored mode is shown.** The mode profiles (\|E\|² and index n) showed only the first four modes of a port or mode expansion monitor, the field components only the first three, and *All planes — expanded on mode …* was listed only for the first four modes of each port. Now all stored modes are shown; when there are more than four, the mode profiles are drawn in rows, with the colour bars at the right.
+- **One mode alone: the row Mode.** Above the plot of a result of the stored modes (mode profiles, expansions, group index, phase, All planes — expanded on a mode of …) a row **Mode** chooses *All N modes* or one mode alone, listed with its number, n_eff and main transverse component (e.g. `mode 11 · n_eff = 2.1962 · E_z 96 %`); **◀ ▶** step through the modes. The choice is kept for the port or monitor in all its results; Export Data copies the modes shown. A mode keeps its colour in the curves whichever modes are shown (more than eight modes: colours along the turbo map). *All planes — expanded on mode N of <port>* (one entry per mode) becomes one entry per port, *All planes — expanded on a mode of <port>*, with the mode chosen in the row.
+- **Copy Picture on white**: a check button **White** beside Copy Picture (in the plot panel and in the separate window) copies the plot on a white background for white slides: dark text, axes, ticks and grid, white legend boxes, bright curves (yellow, light cyan…), port lines, outlines and structures darkened; what lies on a colour map (fields, index contours) keeps its colours. The plot on the screen is unchanged. The choice is remembered.
+
+### 0.2.13 — 2026-12-08
+- **x-y and x-z monitors stored in the `.fsp`**: the monitors along the device (e.g. `xy_si`, `xy_inp`, `xz`) are now listed and plotted (E, H in dB and linear) also when their fields are stored in the `.fsp` itself and there is no `.h5` field file; before, they were looked for in the `.h5` only. The Result list marks them [fsp]. A field is read at the chosen frequency alone. An x-y plane shows the outlines of the structures it cuts. A 2D monitor normal to x that is not one of the y-z field planes is listed the same way.
+- **Export Data exports every graph of the plot.** Before, a plot of several graphs exported only one of them: *All planes — T along x and vs λ* only the values along x, *All planes — E* and *All ports — mode profiles* only the first plane, *All planes — expanded on mode …* only the spectra, the source plot only the time signal, an expansion plot not the total T, the top view not the FDTD region, and the 2D monitor plot only its dB values. Every graph is now in the export, one table per graph (or per set of graphs drawn from the same numbers, e.g. T and T in dB), each with a `# title` line, separated by an empty line. A plot that fails exports nothing, instead of the numbers of the previous plot.
 
 ### 0.2.12 — 2026-12-07
 - **Movable legends**: every legend of the plots can be dragged with the pointer, out of the way of the curves. Where it is dropped is remembered for that result while the program runs: it stays there when the plot is drawn again (another wavelength or object, the separate window), and Copy Picture copies it as placed. While the zoom or pan of the toolbar is on, a drag on the legend zooms or pans as before.

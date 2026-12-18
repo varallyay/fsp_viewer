@@ -164,7 +164,7 @@ class FSPModelData:
         self.h5 = h5py.File(self.h5_path, "r")
         self._power_cache = None
         for cache in ("_h5_cache", "_h5_group_x", "_power_spectra", "_power_ref", "_expansions",
-                      "_h_scale"):  # results of the previous file
+                      "_h_scale", "_other_monitors"):  # results of the previous file
             self.__dict__.pop(cache, None)
         if hasattr(self, "ports"):  # an .h5 opened later: which monitors have a field now
             self.field_monitors = self._extract_field_monitors()
@@ -910,44 +910,91 @@ class FSPModelData:
             return ex["P_backward"], ex["P_forward"], ex
         return ex["P_forward"], ex["P_backward"], ex
 
-    # ---------- other monitors: planes along the device (x-y, x-z), from the .h5 ----------
+    # ---------- other monitors: planes along the device (x-y, x-z), from the .h5 or the .fsp ----------
+    FIELD_COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
+
     def other_monitors(self):
-        """2D monitors with an .h5 field whose plane is not normal to x (e.g. xz, xy_si): list of
-        dicts with name, group, the axes of the plane (u, v) and the normal axis."""
-        if self.h5 is None:
-            return []
+        """2D frequency-domain monitors with a recorded field that are not among the y-z planes of
+        the ports and field monitors: the x-y and x-z planes along the device (e.g. xz, xy_si), and a
+        y-z plane that is not one of the field planes. The field is read from the .h5 field file when
+        it holds the monitor, else from the .fsp itself (a project saved with its results keeps the
+        monitor data there). List of dicts with name, obj, source ("h5" or "fsp"), group (the .h5
+        group, or None), the axes of the plane (u, v) and the normal axis."""
+        cache = self.__dict__.get("_other_monitors")
+        if cache is not None:
+            return cache
+        taken = {pl["name"] for pl in list(self.ports) + list(self.field_monitors)}
+        port_dfts = {pt["dft_obj"].name for pt in self.ports if pt["dft_obj"] is not None}
         out = []
         for ob in self.fsp.objects:
-            grp = ob.props.get("HDF5DataGroup")
-            if not grp or grp not in self.h5 or not ob.props.get("enabled", 1) or "monitorShape" not in ob.props:
+            if not ob.props.get("enabled", 1) or "monitorShape" not in ob.props or ob.name in port_dfts:
                 continue
-            g = self.h5[grp]
-            try:
-                sizes = {c: int(np.size(g[c])) for c in "xyz"}
-            except Exception:
+            name = ob.name.split("::")[-1]
+            grp = ob.props.get("HDF5DataGroup") or None
+            source, sizes = None, None
+            if self.h5 is not None and grp and grp in self.h5:
+                g = self.h5[grp]
+                try:
+                    sizes = {c: int(np.size(g[c])) for c in "xyz"}
+                    source = "h5" if any(c in g for c in self.FIELD_COMPONENTS) else None
+                except Exception:
+                    sizes = None
+            if source is None:
+                r = ob.results
+                # a frequency-domain field (a time monitor has no 'f', an index monitor no Ex .. Hz)
+                if "f" in r and all(c in r for c in "xyz") and any(c in r for c in self.FIELD_COMPONENTS):
+                    sizes = {c: int(np.size(r[c])) for c in "xyz"}
+                    source = "fsp"
+            if source is None or sizes is None:
                 continue
             flat = [c for c in "xyz" if sizes[c] == 1]
-            if len(flat) != 1 or flat[0] == "x":
-                continue
+            if len(flat) != 1:
+                continue  # a point, a line or a volume
+            if flat[0] == "x" and name in taken:
+                continue  # already shown as one of the y-z field planes
             u, v = [c for c in "xyz" if c != flat[0]]
-            out.append({"name": ob.name.split("::")[-1], "obj": ob, "group": grp, "normal": flat[0], "u": u, "v": v})
+            out.append({"name": name, "obj": ob, "source": source, "group": grp if source == "h5" else None,
+                        "normal": flat[0], "u": u, "v": v})
+        self._other_monitors = out
         return out
+
+    def monitor_has(self, mon, comp):
+        """Whether an other_monitors() plane recorded the field component comp (Ex .. Hz)."""
+        return comp in (self.h5[mon["group"]] if mon["source"] == "h5" else mon["obj"].results)
 
     def monitor_field(self, mon, comp, k):
         """Field component of an other_monitors() plane at the model's frequency k (the nearest of
-        its own), as (N_v, N_u); and the wavelength (nm) used."""
+        its own), as (N_v, N_u); and the wavelength (nm) used. A field stored in the .fsp is read at
+        that one frequency only."""
         f_own = self.object_freqs(mon["obj"])
         kk = self.freq_index(f_own, k) if f_own is not None else 0
-        a = self.h5_field(mon["group"], comp, kk)  # (z, y, x)
-        a = {"y": a[:, 0, :], "z": a[0, :, :]}[mon["normal"]]  # (z, x) or (y, x)
+        if mon["source"] == "h5":
+            a = self.h5_field(mon["group"], comp, kk)  # (z, y, x)
+            a = {"x": a[:, :, 0], "y": a[:, 0, :], "z": a[0, :, :]}[mon["normal"]]  # (z, y), (z, x) or (y, x)
+        else:
+            a = np.asarray(mon["obj"].results.take_last(comp, kk))  # (x, y, z)
+            a = {"x": a[0, :, :], "y": a[:, 0, :], "z": a[:, :, 0]}[mon["normal"]].T
         lam = C0 / f_own[kk] * 1e9 if f_own is not None else None
         return a, lam
 
     def monitor_grid(self, mon):
-        g = self.h5[mon["group"]]
-        u, v = np.ravel(g[mon["u"]][()]).astype(float), np.ravel(g[mon["v"]][()]).astype(float)
-        scale = 1e6 if max(np.max(np.abs(u)), np.max(np.abs(v))) < 1e-2 else 1.0
-        return u * scale, v * scale
+        """(u, v) coordinates of an other_monitors() plane, in um."""
+        if mon["source"] == "h5":
+            g = self.h5[mon["group"]]
+            u, v = np.ravel(g[mon["u"]][()]).astype(float), np.ravel(g[mon["v"]][()]).astype(float)
+            scale = 1e6 if max(np.max(np.abs(u)), np.max(np.abs(v))) < 1e-2 else 1.0
+            return u * scale, v * scale
+        r = mon["obj"].results  # SI units
+        return np.ravel(r[mon["u"]]).real * 1e6, np.ravel(r[mon["v"]]).real * 1e6
+
+    def monitor_position(self, mon):
+        """Where an other_monitors() plane lies along its normal axis, in um."""
+        if mon["source"] == "h5":
+            at = float(np.ravel(self.h5[mon["group"]][mon["normal"]][()])[0])
+            at = at * 1e6 if abs(at) < 1e-2 and at else at
+        else:
+            at = float(np.ravel(mon["obj"].results[mon["normal"]]).real[0]) * 1e6
+        return 0.0 if abs(at) < 1e-9 else at  # not -4.5e-16
 
     def _extract_structures(self):
         """
